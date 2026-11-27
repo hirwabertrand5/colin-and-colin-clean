@@ -21,9 +21,13 @@ const summary = () => ({ user: { name: 'Fixture User' }, currency: 'RWF', tpaPer
     tasksOutstanding: 1, mattersCompleted: 0, mattersWithActivity: 1, mattersCreatedInPeriod: 1, averageTimelinessScore: 90, averageQualityScore: 90, contractValue: 1000000 } });
 
 async function main() {
-  let workflow = freshWorkflow(), fail = false, writes = [], workflowReads = 0;
+  let workflow = freshWorkflow(), fail = false, writes = [], workflowReads = 0, customNumber = 0;
+  let managementRole = 'initiator', managementWrites = [];
+  const managementState = () => ({ caseId: matter._id, caseNo: matter.caseNo, parties: matter.parties,
+    workflowStatus: workflow.status, members: [], myRole: managementRole, canEnterQualityScore: false,
+    qualityScore: null, steps: workflow.steps, earnedFees: { currency: 'RWF', team: [], keyActions: [], stages: [], totals: {} } });
   const requests = [], errors = [], timings = [], auxiliarySent = new Map();
-  const app = express(); app.use(express.json());
+  const app = express(); app.use(express.json()); app.use(express.urlencoded({ extended: false }));
   app.use('/api', (req, _res, next) => { requests.push({ role: req.headers.authorization?.split(':')[1], path: req.path }); next(); });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.post('/api/auth/login', (req, res) => { const role = req.body.email.split('@')[0]; setTimeout(() => res.json({ token: `fixture:${role}`, user: user(role) }), 30); });
@@ -56,7 +60,7 @@ async function main() {
     const target = req.path.split('/')[1]; writes.push({ path: req.path, method: req.method });
     await new Promise(done => setTimeout(done, 1200));
     if (fail) return res.status(403).json({ message: 'Synthetic save refusal' });
-    if (req.method === 'POST' && req.path === '/') workflow.steps.push({ ...step(4), stepKey: 'custom-fast', custom: true, title: req.body.title, percentage: req.body.percentage });
+    if (req.method === 'POST' && req.path === '/') workflow.steps.push({ ...step(4), stepKey: `custom-fast-${++customNumber}`, custom: true, title: req.body.title, percentage: req.body.percentage });
     else if (req.method === 'DELETE') workflow.steps = workflow.steps.filter(item => item.stepKey !== target);
     else if (req.path.endsWith('/complete')) { const item = workflow.steps.find(item => item.stepKey === target); item.status = 'Done'; item.doneAt = new Date().toISOString(); }
     else if (req.path.endsWith('/extend-deadline')) {
@@ -64,6 +68,15 @@ async function main() {
       item.extensionHistory = [{ previousDueAt: '2026-12-01T08:00:00Z', newDueAt: req.body.newDueAt, days: 1, grantedBy: 'Fixture User', grantedAt: new Date().toISOString(), mode: req.body.mode }];
     }
     res.json(workflow);
+  });
+  app.get('/api/case-management/cases/ui-case', (_req, res) => res.json(managementState()));
+  app.post('/api/case-management/cases/ui-case/:action', async (req, res) => {
+    managementWrites.push({ action: req.params.action, stepKey: req.body.stepKey });
+    await new Promise(done => setTimeout(done, 1200));
+    if (fail) return res.status(403).json({ message: 'Synthetic review refusal' });
+    const target = workflow.steps.find(item => item.stepKey === req.body.stepKey);
+    target.status = req.params.action === 'request-review' ? 'Awaiting Review' : 'Awaiting Approval';
+    res.json(managementState());
   });
   app.use('/api', (req, res) => res.json(req.path.includes('unread') ? { count: 0 } : []));
   app.use(express.static(path.resolve(__dirname, '../build')));
@@ -78,10 +91,15 @@ async function main() {
       return native(url.pathname.startsWith('/api/') ? `${location.origin}${url.pathname}${url.search}` : input, init);
     };
   };
+  const waitUntil = async check => {
+    const deadline = Date.now() + 10000;
+    while (!check() && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
+    assert(check(), 'Accepted queued changes must finish saving after switching tabs');
+  };
   try {
     browser = await chromium.launch({ channel: 'msedge', headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    for (const role of roles) {
+    for (const role of process.argv.includes('--workflow-only') ? [] : roles) {
       const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
       await page.addInitScript(redirectFetch);
       await page.addInitScript(() => { localStorage.removeItem('user'); localStorage.removeItem('token'); });
@@ -99,14 +117,14 @@ async function main() {
       assert(!requests.some(item => item.role === role && item.path.includes('/case-management/cases/')), 'Dashboard work must not fan out into per-matter requests');
       await page.close();
     }
-    console.log('PASS: sign-in and real visible dashboard data for every role; one stream; slow sources do not block core data; no per-matter request fan-out');
+    if (!process.argv.includes('--workflow-only')) console.log('PASS: sign-in and real visible dashboard data for every role; one stream; slow sources do not block core data; no per-matter request fan-out');
 
-    async function openWorkflow() {
+    async function openWorkflow(waitForChecklist = true) {
       const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
       await page.addInitScript(redirectFetch);
       await page.addInitScript(actor => { localStorage.setItem('user', JSON.stringify(actor)); localStorage.setItem('token', 'fixture:associate'); }, user('associate'));
       await page.goto(`${origin}/cases/ui-case`);
-      await page.getByTitle('Click to mark Key Action as done', { exact: true }).first().waitFor();
+      if (waitForChecklist) await page.getByTitle('Click to mark Key Action as done', { exact: true }).first().waitFor();
       return page;
     }
     const page = await openWorkflow();
@@ -165,6 +183,64 @@ async function main() {
     assert(await rollback.getByTitle('Click to mark Key Action as done', { exact: true }).first().isEnabled());
     assert(await rollback.getByTitle(/^Complete ".*" first$/).count() > 0);
     await rollback.close();
+
+    // Adding/deleting other actions must keep working while earlier edits save.
+    workflow = freshWorkflow(); fail = false; writes = [];
+    const rapid = await openWorkflow();
+    for (const title of ['Queued addition one', 'Queued addition two']) {
+      await rapid.getByRole('button', { name: 'Add Key Action', exact: true }).click();
+      await rapid.getByPlaceholder('Describe the Key Action to add to this stage').fill(title);
+      await rapid.getByPlaceholder('e.g. 10', { exact: true }).fill('10');
+      started = Date.now();
+      await rapid.getByRole('button', { name: 'Add Key Action', exact: true }).last().click();
+      await rapid.getByText(title, { exact: true }).waitFor({ timeout: 800 });
+      timings.push({ action: title, ms: Date.now() - started });
+    }
+    for (const title of ['Key action 1', 'Key action 2']) {
+      await rapid.getByTitle(/^Delete this Key Action from this matter/).first().click();
+      started = Date.now();
+      await rapid.getByRole('button', { name: 'Delete Key Action', exact: true }).click();
+      await rapid.getByText(title, { exact: true }).waitFor({ state: 'hidden', timeout: 800 });
+      timings.push({ action: `queued delete ${title}`, ms: Date.now() - started });
+    }
+    await rapid.getByRole('button', { name: 'Case Management', exact: true }).click();
+    await waitUntil(() => workflow.steps.length === 3 && workflow.steps.some(item => item.title === 'Queued addition two') && !workflow.steps.some(item => item.stepKey === 'action_2'));
+    assert.deepEqual(workflow.steps.map(item => item.title), ['Key action 3', 'Queued addition one', 'Queued addition two']);
+    assert.deepEqual(writes.map(item => item.method), ['POST', 'POST', 'DELETE', 'DELETE']);
+    await rapid.close();
+
+    async function openManagement(status, role) {
+      workflow = freshWorkflow(); workflow.steps.forEach(item => { item.status = status; });
+      managementRole = role; managementWrites = [];
+      const page = await openWorkflow(false);
+      await page.getByRole('button', { name: 'Case Management', exact: true }).click();
+      await page.getByRole('button', { name: role === 'initiator' ? 'Send to Reviewer' : 'Send to Signer / Approver', exact: true }).first().waitFor();
+      return page;
+    }
+    for (const role of ['initiator', 'reviewer']) {
+      const management = await openManagement(role === 'initiator' ? 'Done' : 'Awaiting Review', role);
+      const label = role === 'initiator' ? 'Send to Reviewer' : 'Send to Signer / Approver';
+      for (let index = 0; index < 2; index++) {
+        const button = management.getByRole('button', { name: label, exact: true }).first();
+        assert(await button.isEnabled(), 'Another action remains available during a pending save');
+        started = Date.now(); await button.click();
+        await management.waitForFunction(({ label, count }) => [...document.querySelectorAll('button')].filter(button => button.textContent.trim() === label).length === count,
+          { label, count: 2 - index }, { timeout: 800 });
+        timings.push({ action: `${label} ${index + 1}`, ms: Date.now() - started });
+      }
+      await management.getByRole('button', { name: 'Overview', exact: true }).click();
+      await waitUntil(() => workflow.steps.slice(0, 2).every(item => item.status === (role === 'initiator' ? 'Awaiting Review' : 'Awaiting Approval')));
+      assert.deepEqual(managementWrites.map(item => item.stepKey), ['action_1', 'action_2']);
+      assert(workflow.steps.slice(0, 2).every(item => item.status === (role === 'initiator' ? 'Awaiting Review' : 'Awaiting Approval')));
+      await management.close();
+    }
+    const refused = await openManagement('Done', 'initiator'); fail = true;
+    await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
+    await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
+    await refused.getByText(/Synthetic review refusal/).waitFor();
+    assert.equal(managementWrites.length, 1, 'A refusal cancels subsequent queued submissions');
+    assert.equal(await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).count(), 3, 'Refused submissions restore the saved state');
+    await refused.close();
     assert.deepEqual(errors, [], 'No dashboard or workflow runtime errors');
     assert(timings.filter(item => !item.action.startsWith('dashboard')).every(item => item.ms < 1000), 'Workflow feedback must remain under a second even when actual saves are deliberately delayed');
     console.table(timings);

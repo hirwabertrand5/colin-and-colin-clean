@@ -1850,7 +1850,15 @@ export const addStep = async (req: AuthRequest, res: Response) => {
 
     return res.json(inst);
   } catch (e: any) {
-    res.status(500).json({ message: e?.message || 'Failed to add step.' });
+    // A reviewer or another tab may have saved the instance after our read.
+    // Reload and reapply this edit instead of failing or overwriting their work.
+    if (e?.name === 'VersionError' && (res.locals.workflowRetries || 0) < 2) {
+      res.locals.workflowRetries = (res.locals.workflowRetries || 0) + 1;
+      await addStep(req, res);
+      return;
+    }
+    res.status(e?.name === 'VersionError' ? 409 : 500).json({ message: e?.name === 'VersionError'
+      ? 'This workflow is being updated. Please try adding the Key Action again.' : e?.message || 'Failed to add step.' });
   }
 };
 
@@ -2067,7 +2075,13 @@ export const deleteStep = async (req: AuthRequest, res: Response) => {
 
     return res.json(inst);
   } catch (e: any) {
-    res.status(500).json({ message: e?.message || 'Failed to delete step.' });
+    if (e?.name === 'VersionError' && (res.locals.workflowRetries || 0) < 2) {
+      res.locals.workflowRetries = (res.locals.workflowRetries || 0) + 1;
+      await deleteStep(req, res);
+      return;
+    }
+    res.status(e?.name === 'VersionError' ? 409 : 500).json({ message: e?.name === 'VersionError'
+      ? 'This workflow is being updated. Please try deleting the Key Action again.' : e?.message || 'Failed to delete step.' });
   }
 };
 

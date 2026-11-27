@@ -1,5 +1,7 @@
 import ContributionBadge from '../ui/ContributionBadge';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { OptimisticMutationQueue } from '../../utils/optimisticMutationQueue';
+import { toast } from 'sonner';
 import { ArrowRight, Award, CheckCircle2, ClipboardCheck, FileText, Paperclip, Send, Stamp, Trash2, Upload, UserCheck } from 'lucide-react';
 import {
   getCaseManagement,
@@ -62,7 +64,20 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
-  const actionPending = useRef(false);
+  const [pendingKeys, setPendingKeys] = useState<string[]>([]);
+  const workflowChanged = useRef(onWorkflowChanged);
+  workflowChanged.current = onWorkflowChanged;
+  const loadRequest = useRef(0);
+  const mutationQueue = useRef<OptimisticMutationQueue<CaseManagementState> | null>(null);
+  const createMutationQueue = () => new OptimisticMutationQueue<CaseManagementState>({
+    change: (next, keys) => { setState(next); setPendingKeys(keys); },
+    settled: next => {
+      setQualityDraft(next.qualityScore == null ? '' : String(next.qualityScore));
+      void workflowChanged.current?.();
+    },
+    failed: message => setErr(message),
+  });
+  if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
   const [returnStepKey, setReturnStepKey] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const [qualityDraft, setQualityDraft] = useState('');
@@ -125,22 +140,34 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   };
 
   const load = async () => {
+    const request = ++loadRequest.current;
     setLoading(true);
     setErr('');
     try {
       const data = await getCaseManagement(caseId);
+      if (request !== loadRequest.current) return;
+      mutationQueue.current?.reset(data);
       setState(data);
       setQualityDraft(data.qualityScore == null ? '' : String(data.qualityScore));
     } catch (e: any) {
-      setErr(e.message || 'Failed to load Case Management.');
+      if (request === loadRequest.current) setErr(e.message || 'Failed to load Case Management.');
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
     void load();
     void reloadDocuments();
+    return () => {
+      loadRequest.current++;
+      mutationQueue.current?.detach({
+        settled: () => { if (location.pathname === `/cases/${caseId}`) void workflowChanged.current?.(); },
+        failed: message => toast.error(message),
+      });
+      mutationQueue.current = null;
+    };
     // eslint-disable-next-line
   }, [caseId]);
 
@@ -169,30 +196,27 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     step.status === 'Awaiting Approval';
 
   const refresh = (next: CaseManagementState) => {
+    mutationQueue.current?.reset(next);
     setState(next);
     setQualityDraft(next.qualityScore == null ? '' : String(next.qualityScore));
     void onWorkflowChanged?.();
   };
 
-  const runStepAction = async (step: CaseManagementStep, action: string,
+  const runStepAction = (step: CaseManagementStep, action: string,
     status: CaseManagementStep['status'], save: () => Promise<CaseManagementState>, failure: string) => {
-    if (!state || actionPending.current || qualitySaving || busy) return;
-    actionPending.current = true;
-    const snapshot = state;
-    setBusy(`${action}:${step.stepKey}`);
+    if (!state || qualitySaving || busy) return;
     setErr('');
-    // Show the requested transition immediately. The server still validates
-    // and saves it; a refusal restores the original state and shows the error.
-    setState({ ...state, steps: state.steps.map(item => item.stepKey === step.stepKey ? { ...item, status } : item) });
-    try {
-      refresh(await save());
-    } catch (e: any) {
-      setState(snapshot);
-      setErr(e.message || failure);
-    } finally {
-      actionPending.current = false;
-      setBusy('');
-    }
+    const at = new Date().toISOString();
+    mutationQueue.current?.enqueue({
+      key: `${action}:${step.stepKey}`,
+      apply: current => ({ ...current, steps: current.steps.map(item => item.stepKey === step.stepKey
+        ? { ...item, status, ...(action === 'review' ? { submittedAt: at } : action === 'approval' ? { reviewedAt: at } : { completedAt: at }) }
+        : item) }),
+      save: async () => {
+        try { return await save(); }
+        catch (error: any) { throw new Error(error.message || failure); }
+      },
+    });
   };
 
   const doRequestReview = (step: CaseManagementStep) => canRequestReview(step)
@@ -203,6 +227,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     ? runStepAction(step, 'approve', 'Completed', () => approveKeyAction(caseId, step.stepKey), 'Failed to approve key action.') : undefined;
 
   const doSaveQualityScore = async () => {
+    if (mutationQueue.current?.size || busy || qualitySaving) return;
     const score = Number(qualityDraft);
     if (!Number.isFinite(score) || score < 0 || score > 100) {
       setErr('Quality Score must be a number between 0 and 100.');
@@ -220,7 +245,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   };
   const doReturn = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!returnStepKey || !returnReason.trim()) return;
+    if (!returnStepKey || !returnReason.trim() || mutationQueue.current?.size || busy || qualitySaving) return;
     setBusy(`return:${returnStepKey}`);
     setErr('');
     try {
@@ -244,7 +269,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   return (
     <div className="space-y-4">
       {loading ? <div className="text-xs text-gray-500 dark:text-gray-400">Refreshing…</div> : null}
-      {busy ? <div role="status" className="text-xs text-gray-500 dark:text-gray-400">Saving changes…</div> : null}
+      {busy || pendingKeys.length > 0 ? <div role="status" className="text-xs text-gray-500 dark:text-gray-400">Saving changes…</div> : null}
       {err ? (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
           {err}
@@ -271,14 +296,14 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
 
       <AssignedMembersCard state={state} />
 
-      <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft} onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy)} />
+      <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft} onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} />
 
       {returnStepKey && (
         <form onSubmit={doReturn} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
           <label htmlFor="case-correction-feedback" className="block text-sm font-semibold text-amber-900">Return for corrections — required feedback</label>
           <textarea id="case-correction-feedback" required maxLength={5000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} className="min-h-24 w-full rounded-lg border border-amber-200 bg-white p-3 text-sm" />
           <div className="flex gap-2">
-            <button type="submit" disabled={Boolean(busy) || !returnReason.trim()} className="rounded-lg bg-amber-800 px-3 py-2 text-sm text-white disabled:opacity-50">Return to contributor</button>
+            <button type="submit" disabled={Boolean(busy) || pendingKeys.length > 0 || !returnReason.trim()} className="rounded-lg bg-amber-800 px-3 py-2 text-sm text-white disabled:opacity-50">Return to contributor</button>
             <button type="button" disabled={Boolean(busy)} onClick={() => setReturnStepKey('')} className="rounded-lg border px-3 py-2 text-sm">Cancel</button>
           </div>
         </form>
@@ -286,6 +311,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
       <KeyActionsList
         state={state}
         busy={busy || (qualitySaving ? 'quality' : '')}
+        pendingKeys={pendingKeys}
         canRequestReview={canRequestReview}
         canRequestApproval={canRequestApproval}
         canApprove={canApprove}
@@ -484,6 +510,7 @@ function QualityScorePanel({ state, qualityDraft, onDraft, onSave, saving }: { s
 function KeyActionsList(props: {
   state: CaseManagementState;
   busy: string;
+  pendingKeys: string[];
   canRequestReview: (step: CaseManagementStep) => boolean;
   canRequestApproval: (step: CaseManagementStep) => boolean;
   canApprove: (step: CaseManagementStep) => boolean;
@@ -496,6 +523,7 @@ function KeyActionsList(props: {
   const {
     state,
     busy,
+    pendingKeys,
     canRequestReview,
     canRequestApproval,
     canApprove,
@@ -681,6 +709,7 @@ function KeyActionsList(props: {
               </header>
               <div className="space-y-3 p-4">
         {stageGroup.steps.map((step, actionIndex) => {
+          const stepBusy = Boolean(busy) || pendingKeys.some(key => key.endsWith(`:${step.stepKey}`));
           const chipClass = STATUS_CHIP[step.status] || STATUS_CHIP['Not Started'];
           const isFocused = focusStepKey && step.stepKey === focusStepKey;
           return (
@@ -785,7 +814,7 @@ function KeyActionsList(props: {
                     <button
                       type="button"
                       onClick={() => onRequestReview(step)}
-                      disabled={Boolean(busy)}
+                      disabled={stepBusy}
                       title="Send the completed work to the Reviewer"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                     >
@@ -796,7 +825,7 @@ function KeyActionsList(props: {
                     <button
                       type="button"
                       onClick={() => onRequestApproval(step)}
-                      disabled={Boolean(busy)}
+                      disabled={stepBusy}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-50"
                     >
                       <Send className="h-3.5 w-3.5" /> Send to Signer / Approver
@@ -806,14 +835,14 @@ function KeyActionsList(props: {
                     <button
                       type="button"
                       onClick={() => onApprove(step)}
-                      disabled={Boolean(busy)}
+                      disabled={stepBusy}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                     >
                       <Stamp className="h-3.5 w-3.5" /> Approve &amp; Complete
                     </button>
                   )}
                   {(canRequestApproval(step) || canApprove(step)) && (
-                    <button type="button" onClick={() => onReturn(step)} disabled={Boolean(busy)} className="rounded-lg border border-amber-300 px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">Return for corrections</button>
+                    <button type="button" onClick={() => onReturn(step)} disabled={stepBusy || pendingKeys.length > 0} className="rounded-lg border border-amber-300 px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">Return for corrections</button>
                   )}
                 </div>
               )}

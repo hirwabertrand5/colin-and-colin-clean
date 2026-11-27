@@ -113,7 +113,10 @@ async function main() {
     await linked.getByRole('button', { name: 'Unlink Pending dispute', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Case unlinked.' }).waitFor();
     assert.equal(await metric('Linked cases').innerText(), '2');
-    await linked.getByRole('button', { name: 'Link a case', exact: true }).click();
+    await page.evaluate(() => scrollTo(0, 0));
+    const linkButton = page.getByRole('button', { name: 'Link existing case', exact: true });
+    assert((await linkButton.boundingBox()).y < 1000, 'Linking existing cases is available in the page header');
+    await linkButton.click();
     const linker = page.getByRole('region', { name: 'Link a case', exact: true });
     await linker.getByLabel('Find a case', { exact: true }).fill('New advisory');
     await linker.getByLabel('Matching cases', { exact: true }).selectOption(available._id);

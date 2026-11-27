@@ -82,6 +82,14 @@ async function main() {
     const custom = added.steps.find((step: any) => step.title === 'Performance custom action');
     assert(custom?.custom);
     assert.deepEqual(await Template.findById(template._id).lean(), originalTemplate, 'Adding a case action must preserve its template');
+    const concurrentAdds = await Promise.all(['Concurrent action one', 'Concurrent action two'].map(title =>
+      request(`${workflow}/steps`, { title, stageKey: 'work', percentage: 1 })));
+    assert(concurrentAdds.every(result => result.status === 200), 'Concurrent additions retry version conflicts');
+    const concurrentSteps = (await Workflow.findOne({ caseId: matter._id }))!.steps.filter(step => step.title.startsWith('Concurrent action'));
+    assert.equal(concurrentSteps.length, 2, 'Both concurrent additions persist without lost updates');
+    const concurrentDeletes = await Promise.all(concurrentSteps.map(step => request(`${workflow}/steps/${step.stepKey}`, undefined, initiator, 'DELETE')));
+    assert(concurrentDeletes.every(result => result.status === 200), 'Concurrent deletions retry version conflicts');
+    assert(!(await Workflow.findOne({ caseId: matter._id }))!.steps.some(step => step.title.startsWith('Concurrent action')));
     const originalDue = new Date(added.steps.find((step: any) => step.stepKey === 'action_8').dueAt);
     const newDueAt = new Date(+originalDue + 86400000).toISOString();
     const amended = await timed('amend deadline', () => request(`${workflow}/steps/action_8/extend-deadline`, { newDueAt, mode: 'standard', reason: 'Performance check' }));

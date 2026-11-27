@@ -19,6 +19,10 @@ export class OptimisticMutationQueue<T> {
 
   reset(state: T) { this.generation++; this.pending = []; this.running = false; this.confirmed = state; }
   dispose() { this.generation++; this.pending = []; this.running = false; }
+  /** Finish accepted writes after navigation without updating the old view. */
+  detach(callbacks: { settled: (state: T) => void; failed: (message: string) => void }) {
+    this.callbacks = { change: () => {}, ...callbacks };
+  }
   has(key: string) { return this.pending.some(item => item.key === key); }
   get size() { return this.pending.length; }
 

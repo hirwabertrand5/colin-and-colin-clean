@@ -8,7 +8,7 @@ import Task from '../models/taskModel';
 import Invoice from '../models/invoiceModel';
 import User from '../models/userModel';
 import { writeAudit } from '../services/auditService';
-import { createNotification, findUserByAssigneeString, notifyUsersById } from '../services/notifyService';
+import { createNotification, notifyUsersById } from '../services/notifyService';
 import {
   computeCaseEarnedFees,
   computeStepTimelinessScore,
@@ -104,11 +104,11 @@ const canEnterQualityScoreFor = (caseDoc: any, req: AuthRequest, myRole?: string
   return canEnterQualityScore(caseDoc, req.user, myRole as any);
 };
 
-const findAssignedUserIds = async (names: string[]) => {
+const findAssignedUserIds = (names: string[], users: any[]) => {
   const ids: string[] = [];
   const seen = new Set<string>();
   for (const name of names.filter(Boolean)) {
-    const user = await findUserByAssigneeString(name);
+    const user = users.find(candidate => identityMatches(name, candidate.name) || identityMatches(name, candidate.email));
     if (user?._id && !seen.has(String(user._id))) {
       seen.add(String(user._id));
       ids.push(String(user._id));
@@ -200,11 +200,25 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
 /** Shared loader for all Case Management handlers. */
 const loadCaseManagementContext = async (req: AuthRequest) => {
   const { caseId } = req.params as any;
-  const [caseDoc, inst]: any[] = await Promise.all([
-    Case.findById(caseId),
-    WorkflowInstance.findOne({ caseId: new mongoose.Types.ObjectId(caseId) }),
+  if (!mongoose.isValidObjectId(caseId)) return { error: null as any, caseDoc: null as any };
+  // One database round trip for the matter and its projections. Hydration
+  // retains validation, version checks and the normal accounting save hooks.
+  const [record]: any[] = await Case.aggregate([
+    { $match: { _id: new mongoose.Types.ObjectId(caseId) } },
+    { $lookup: { from: WorkflowInstance.collection.name, localField: '_id', foreignField: 'caseId', as: '_managementWorkflows' } },
+    { $lookup: { from: WorkflowTemplate.collection.name, localField: '_managementWorkflows.templateId', foreignField: '_id', as: '_managementTemplates' } },
+    { $lookup: { from: Task.collection.name, localField: '_id', foreignField: 'caseId', as: '_managementTasks' } },
+    { $lookup: { from: Invoice.collection.name, localField: '_id', foreignField: 'caseId',
+      pipeline: [{ $match: { status: 'Paid' } }, { $project: { amount: 1 } }], as: '_managementInvoices' } },
+    { $lookup: { from: User.collection.name,
+      pipeline: [{ $project: { name: 1, email: 1, role: 1, tpaHistory: 1 } }], as: '_managementUsers' } },
   ]);
-  if (!caseDoc) return { error: null as any, caseDoc: null as any };
+  if (!record) return { error: null as any, caseDoc: null as any };
+  const { _managementWorkflows: workflows, _managementTemplates: templates, _managementTasks: tasks,
+    _managementInvoices: paidInvoices, _managementUsers: users, ...matter } = record;
+  const caseDoc = Case.hydrate(matter);
+  const inst = workflows[0] ? WorkflowInstance.hydrate(workflows[0]) : null;
+  let template = templates[0] || null;
 
   // Same self-heal as the Case Workspace workflow endpoint: keep the matter on
   // its canonical template so Case Management shows the same checklist as the
@@ -212,17 +226,12 @@ const loadCaseManagementContext = async (req: AuthRequest) => {
   if (inst) {
     try {
       await reconcileInstanceTemplateWithCanonical(caseDoc, inst);
+      if (String(inst.templateId) !== String(template?._id)) template = await WorkflowTemplate.findById(inst.templateId).lean();
     } catch {
       // A reconciliation failure must never block Case Management.
     }
   }
 
-  const [template, tasks, paidInvoices, users] = await Promise.all([
-    inst ? WorkflowTemplate.findById(inst.templateId).lean() : Promise.resolve(null),
-    Task.find({ caseId }).lean(),
-    Invoice.find({ caseId, status: 'Paid' }).select('amount').lean(),
-    User.find({}).select('name role tpaHistory').lean(),
-  ]);
   const collectedAmount = (paidInvoices || []).reduce(
     (sum: number, invoice: any) => sum + Math.max(0, Number(invoice?.amount) || 0),
     0
@@ -238,6 +247,7 @@ const loadCaseManagementContext = async (req: AuthRequest) => {
     tasks,
     collectedAmount,
     roleByName,
+    users,
   };
 };
 export const getCaseManagement = async (req: AuthRequest, res: Response) => {
@@ -280,26 +290,27 @@ export const requestReview = async (req: AuthRequest, res: Response) => {
     }
     await ctx.inst.save();
 
+    const workflowId = String(ctx.inst._id);
     const actor = actorFromReq(req);
-    await writeAudit({
+    const sideEffects: Promise<unknown>[] = [writeAudit({
       caseId: String(ctx.caseDoc._id),
       actorName: actor.actorName,
       ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
       action: 'CASE_MANAGEMENT_REQUESTED_REVIEW',
       message: 'Requested review of completed work',
       detail: `${stepKey} • ${step.title || ''}`,
-    });
+    })];
 
     const assignments = getCaseAssignments(ctx.caseDoc);
-    if (assignments.reviewer) {
-      const reviewerIds = await findAssignedUserIds([assignments.reviewer]);
+    if (assignments.reviewer) sideEffects.push((async () => {
+      const reviewerIds = findAssignedUserIds([assignments.reviewer], ctx.users);
       await notifyUsersById({
         deferEmailQueue: true,
         userIds: reviewerIds,
         category: 'approvals',
         notification: {
           type: 'CASE_MANAGEMENT_REVIEW_REQUESTED',
-          dedupeKey: `CASE_REVIEW:${ctx.inst._id}:${stepKey}:${step.submittedAt.toISOString()}`,
+          dedupeKey: `CASE_REVIEW:${workflowId}:${stepKey}:${step.submittedAt.toISOString()}`,
           title: 'Review requested',
           message: `${assignments.initiator || actor.actorName} is waiting for your review of "${step.title || stepKey}".`,
           severity: 'warning',
@@ -311,7 +322,8 @@ export const requestReview = async (req: AuthRequest, res: Response) => {
           html: `<div style="font-family:Arial,sans-serif"><p>${assignments.initiator || actor.actorName} has submitted "${step.title || stepKey}" for review on ${ctx.caseDoc.caseNo}.</p></div>`,
         },
       });
-    }
+    })());
+    await Promise.all(sideEffects);
 
     const state = await buildCaseManagementState({ ...ctx, req });
     return res.json(state);
@@ -345,26 +357,27 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
     step.reviewedAt = new Date();
     await ctx.inst.save();
 
+    const workflowId = String(ctx.inst._id);
     const actor = actorFromReq(req);
-    await writeAudit({
+    const sideEffects: Promise<unknown>[] = [writeAudit({
       caseId: String(ctx.caseDoc._id),
       actorName: actor.actorName,
       ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
       action: 'CASE_MANAGEMENT_REQUESTED_APPROVAL',
       message: 'Requested approval of reviewed work',
       detail: `${stepKey} • ${step.title || ''}`,
-    });
+    })];
 
     const assignments = getCaseAssignments(ctx.caseDoc);
-    if (assignments.approver) {
-      const approverIds = await findAssignedUserIds([assignments.approver]);
+    if (assignments.approver) sideEffects.push((async () => {
+      const approverIds = findAssignedUserIds([assignments.approver], ctx.users);
       await notifyUsersById({
         deferEmailQueue: true,
         userIds: approverIds,
         category: 'approvals',
         notification: {
           type: 'CASE_MANAGEMENT_APPROVAL_REQUESTED',
-          dedupeKey: `CASE_APPROVAL:${ctx.inst._id}:${stepKey}:${step.reviewedAt?.toISOString() || ctx.inst.updatedAt.toISOString()}`,
+          dedupeKey: `CASE_APPROVAL:${workflowId}:${stepKey}:${step.reviewedAt.toISOString()}`,
           title: 'Approval requested',
           message: `${assignments.reviewer || actor.actorName} is waiting for your approval of "${step.title || stepKey}".`,
           severity: 'warning',
@@ -376,7 +389,8 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
           html: `<div style="font-family:Arial,sans-serif"><p>${assignments.reviewer || actor.actorName} reviewed "${step.title || stepKey}" and is waiting for your approval on ${ctx.caseDoc.caseNo}.</p></div>`,
         },
       });
-    }
+    })());
+    await Promise.all(sideEffects);
 
     const state = await buildCaseManagementState({ ...ctx, req });
     return res.json(state);

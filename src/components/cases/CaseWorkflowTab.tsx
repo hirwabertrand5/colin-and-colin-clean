@@ -2,6 +2,7 @@ import ContributionBadge from '../ui/ContributionBadge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { OptimisticMutationQueue } from '../../utils/optimisticMutationQueue';
 import { CalendarPlus, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   getWorkflowForCase,
   completeWorkflowStep,
@@ -60,6 +61,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   const [template, setTemplate] = useState<WorkflowTemplate | null>(null);
   const [earned, setEarned] = useState<CaseEarnedFees | null>(null);
   const earnedRequest = useRef(0);
+  const workflowRequest = useRef(0);
 
   const canAmendDeadlines = canCompleteSteps;
   const [amendOpenFor, setAmendOpenFor] = useState<string>('');
@@ -82,37 +84,44 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   const [editPosition, setEditPosition] = useState<string>('');
   const [editPercentage, setEditPercentage] = useState<string>('');
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string>('');
+  const workflowChanged = useRef(onWorkflowChanged);
+  workflowChanged.current = onWorkflowChanged;
+  const refreshEarnedRef = useRef<(() => Promise<void>) | null>(null);
   const mutationQueue = useRef<OptimisticMutationQueue<WorkflowInstance> | null>(null);
-  if (!mutationQueue.current) mutationQueue.current = new OptimisticMutationQueue({
+  const createMutationQueue = () => new OptimisticMutationQueue<WorkflowInstance>({
     change: (workflow, keys) => { setWf(workflow); setBusyKey(keys[0] || ''); setPendingKeys(new Set(keys)); },
-    settled: workflow => { notifyWorkflowChanged(workflow); },
+    settled: workflow => { void workflowChanged.current?.(workflow); void refreshEarnedRef.current?.(); },
     failed: message => setErr(message),
   });
+  if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
 
   const load = async () => {
+    const request = ++workflowRequest.current;
     setLoading(true);
     setErr('');
     try {
       const data = await getWorkflowForCase(caseId);
+      if (request !== workflowRequest.current) return;
       if (data) mutationQueue.current?.reset(data);
       setWf(data);
       void refreshEarned();
       if (data?.templateId) {
         try {
           const t = await getWorkflowTemplateById(String(data.templateId));
-          setTemplate(t);
+          if (request === workflowRequest.current) setTemplate(t);
         } catch {
-          setTemplate(null);
+          if (request === workflowRequest.current) setTemplate(null);
         }
       } else {
         setTemplate(null);
       }
     } catch (e: any) {
+      if (request !== workflowRequest.current) return;
       setErr(e.message || 'Failed to load workflow');
       setWf(null);
       setTemplate(null);
     } finally {
-      setLoading(false);
+      if (request === workflowRequest.current) setLoading(false);
     }
   };
 
@@ -125,6 +134,11 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
       // Earned-fee projection is best-effort; never block the workflow tab on it.
     }
   };
+  refreshEarnedRef.current = refreshEarned;
+
+  // Queued saves are safe to combine. Only the older, direct edit/revoke
+  // requests need to finish before another mutation can be enqueued.
+  const directSavePending = busyKey.startsWith('edit:') || busyKey.startsWith('revoke:');
 
   const notifyWorkflowChanged = (workflow?: WorkflowInstance) => {
     void onWorkflowChanged?.(workflow);
@@ -153,13 +167,21 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
     earned?.keyActions?.find((action) => String(action.key) === String(stepKey));
 
   useEffect(() => {
+    if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
     load();
-    return () => mutationQueue.current?.dispose();
+    return () => {
+      workflowRequest.current++; earnedRequest.current++;
+      mutationQueue.current?.detach({
+        settled: workflow => { if (location.pathname === `/cases/${caseId}`) void workflowChanged.current?.(workflow); },
+        failed: message => toast.error(message),
+      });
+      mutationQueue.current = null;
+    };
     // eslint-disable-next-line
   }, [caseId]);
 
   const onCompleteStep = (stepKey: string) => {
-    if (!canCompleteSteps || !wf || (busyKey && !busyKey.startsWith('complete:'))) return;
+    if (!canCompleteSteps || !wf || directSavePending || stepKey.startsWith('pending:')) return;
     setErr('');
     const doneAt = new Date().toISOString();
     mutationQueue.current?.enqueue({
@@ -171,7 +193,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   };
 
   const onReopenStep = (stepKey: string) => {
-    if (!canCompleteSteps || !wf || busyKey) return;
+    if (!canCompleteSteps || !wf || directSavePending || stepKey.startsWith('pending:')) return;
     setErr('');
     mutationQueue.current?.enqueue({
       key: `complete:${stepKey}`,
@@ -183,7 +205,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   };
 
   const onAmendDeadline = (stepKey: string) => {
-    if (!canAmendDeadlines || !wf || busyKey) return;
+    if (!canAmendDeadlines || !wf || directSavePending || stepKey.startsWith('pending:')) return;
     const step = wf.steps.find(item => item.stepKey === stepKey);
     const selected = new Date(amendDate);
     if (!step?.dueAt || !amendDate || !Number.isFinite(selected.getTime())) { setErr('Please choose a valid deadline.'); return; }
@@ -279,7 +301,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
       setErr('Position must be a whole number of 1 or more.');
       return;
     }
-    if (!wf || busyKey) return;
+    if (!wf || directSavePending) return;
     const stage = wf.steps.filter(step => step.stageKey === stageKey).sort((a, b) => a.order - b.order);
     const insertAt = position === undefined ? stage.length : Math.min(stage.length, position - 1);
     const before = stage[insertAt - 1], after = stage[insertAt];
@@ -294,7 +316,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
     const originalPosition = addPosition, originalPercentage = addPercentage;
     setErr(''); resetAddForm();
     mutationQueue.current?.enqueue({
-      key: `add:${stageKey}`,
+      key: `add:${pendingStep.stepKey}`,
       apply: current => ({ ...current, steps: [...current.steps, pendingStep] }),
       save: () => addWorkflowStep(caseId, { title, stageKey, percentage, ...(position !== undefined ? { position: position - 1 } : {}) }),
       onFailure: () => { setAddOpenFor(stageKey); setAddTitle(title); setAddPosition(originalPosition); setAddPercentage(originalPercentage); },
@@ -370,7 +392,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   };
 
   const onConfirmDelete = (stepKey: string) => {
-    if (!canCompleteSteps || !wf || busyKey) return;
+    if (!canCompleteSteps || !wf || directSavePending || stepKey.startsWith('pending:')) return;
     setErr(''); setConfirmDeleteKey('');
     if (editOpenFor === stepKey) resetEditForm();
     mutationQueue.current?.enqueue({
@@ -817,6 +839,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                 <button
                   type="button"
                   onClick={() => openAddForm(stageGroup.key)}
+                  disabled={directSavePending}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 transition hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
                   title="Add a Key Action to this stage on this matter only (it will not change the workflow template)"
                 >
@@ -904,10 +927,10 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                   <button
                     type="button"
                     onClick={() => void onSubmitAdd(stageGroup.key)}
-                    disabled={busyKey === `add:${stageGroup.key}` || addTitle.trim() === '' || addPercentage.trim() === ''}
+                    disabled={directSavePending || addTitle.trim() === '' || addPercentage.trim() === ''}
                     className="inline-flex items-center gap-1.5 rounded bg-gray-900 px-3 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
                   >
-                    {busyKey === `add:${stageGroup.key}` ? 'Adding…' : 'Add Key Action'}
+                    Add Key Action
                   </button>
                 </div>
               </div>
@@ -1063,6 +1086,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                   <button
                     type="button"
                     onClick={() => openEditForm(s)}
+                    disabled={Boolean(busyKey) || s.stepKey.startsWith('pending:')}
                     className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
                     title="Edit this Key Action on this matter only (template unchanged). Works even when ticked or completed — status and ticks are kept."
                   >
@@ -1077,6 +1101,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-50 dark:border-red-700 dark:bg-gray-800 dark:text-red-300 dark:hover:bg-red-900/30"
                     title="Delete this Key Action from this matter only (template unchanged)"
+                    disabled={directSavePending || s.stepKey.startsWith('pending:')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete
@@ -1097,6 +1122,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                   }}
                   className="inline-flex items-center gap-2 px-3 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 rounded"
                   title="Amend deadline"
+                  disabled={directSavePending || s.stepKey.startsWith('pending:')}
                 >
                   <CalendarPlus className="w-4 h-4" />
                   Amend
@@ -1105,7 +1131,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
 
               {canCompleteSteps && (
                 <button
-                  disabled={pendingKeys.has(`complete:${s.stepKey}`) || s.stepKey.startsWith('pending:') || (Boolean(busyKey) && !busyKey.startsWith('complete:')) || Boolean(blockedBy)}
+                  disabled={pendingKeys.has(`complete:${s.stepKey}`) || s.stepKey.startsWith('pending:') || directSavePending || Boolean(blockedBy)}
                   onClick={() => {
                     // Clicking a ticked Key Action reopens it; clicking an
                     // unticked one records the work as done. The tick state is
@@ -1277,7 +1303,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                 <button
                   type="button"
                   onClick={() => void onSubmitEdit(s.stepKey, s.stageKey)}
-                  disabled={busyKey === `edit:${s.stepKey}`}
+                  disabled={Boolean(busyKey)}
                   className="px-3 py-2 bg-gray-900 text-white rounded hover:bg-gray-800 disabled:opacity-60 text-sm"
                 >
                   {busyKey === `edit:${s.stepKey}` ? 'Saving…' : 'Save changes'}

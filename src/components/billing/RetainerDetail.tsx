@@ -29,6 +29,10 @@ export default function RetainerDetail() {
   const [showForm, setShowForm] = useState(false), [form, setForm] = useState<RetainerPayload | null>(null);
   const [showLink, setShowLink] = useState(false), [caseSearch, setCaseSearch] = useState(''), [caseToLink, setCaseToLink] = useState('');
   const request = useRef(0);
+  const linkPanel = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (showLink) linkPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [showLink]);
   const load = useCallback(async () => {
     const current = ++request.current;
     setLoading(true);
@@ -42,10 +46,10 @@ export default function RetainerDetail() {
   }, [retainerId]);
   useEffect(() => { setRetainer(null); setError(''); setNotice(''); void load(); return () => { request.current++; }; }, [load]);
   useEffect(() => {
-    const refresh = () => { if (!showForm && !saving && document.visibilityState === 'visible') void load(); };
+    const refresh = () => { if (!showForm && !showLink && !saving && document.visibilityState === 'visible') void load(); };
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
-  }, [load, showForm, saving]);
+  }, [load, showForm, showLink, saving]);
   const departments = useMemo(() => departmentSummary(linkedCases), [linkedCases]);
   const linkableCases = useMemo(() => {
     const query = caseSearch.trim().toLowerCase();
@@ -54,6 +58,7 @@ export default function RetainerDetail() {
       .filter((matter) => (matter.caseNo + ' ' + matter.parties).toLowerCase().includes(query)).slice(0, 25);
   }, [allCases, caseSearch, linkedCases]);
   const openLink = async () => {
+    if (showLink || saving) return;
     setShowLink(true); setLinkLoading(true); setError('');
     try { setAllCases(await getAllCases()); } catch (failure: any) { setError(failure.message || 'Unable to search available cases.'); }
     finally { setLinkLoading(false); }
@@ -86,8 +91,16 @@ export default function RetainerDetail() {
   const net = summary.netAfterStaff ?? summary.grossProfit;
   return <div className="retainer-detail-page retainer-workspace" aria-busy={loading}>
     <Link className="rw-back" to="/matters/retainers"><ArrowLeft size={16} /> Back to retainer portfolio</Link>
-    <header className="rw-page-header"><div><span className="rw-eyebrow">{retainer.retainerNo} · Retainer workspace</span><h1>{retainer.name}</h1><p>{retainer.clientName}</p></div><div className="rw-header-actions"><span className={'rw-status is-' + retainer.effectiveStatus.toLowerCase()}>{retainer.effectiveStatus}</span><button type="button" className="rw-icon-button" aria-label="Refresh retainer workspace" disabled={loading || saving} onClick={() => { setError(''); void load(); }}><RefreshCw size={17} className={loading ? 'rw-spinning' : ''} /></button><button className="rw-button" type="button" onClick={() => { setError(''); setForm(toForm(retainer)); setShowForm(true); }}><Pencil size={15} /> Edit agreement</button></div></header>
+    <header className="rw-page-header"><div><span className="rw-eyebrow">{retainer.retainerNo} · Retainer workspace</span><h1>{retainer.name}</h1><p>{retainer.clientName}</p></div><div className="rw-header-actions"><button className="rw-button is-primary" type="button" disabled={saving} onClick={() => { void openLink(); }}><Plus size={15} /> Link existing case</button><span className={'rw-status is-' + retainer.effectiveStatus.toLowerCase()}>{retainer.effectiveStatus}</span><button type="button" className="rw-icon-button" aria-label="Refresh retainer workspace" disabled={loading || saving} onClick={() => { setError(''); void load(); }}><RefreshCw size={17} className={loading ? 'rw-spinning' : ''} /></button><button className="rw-button" type="button" onClick={() => { setError(''); setForm(toForm(retainer)); setShowForm(true); }}><Pencil size={15} /> Edit agreement</button></div></header>
     {(error || notice) && <div role={error ? 'alert' : 'status'} className={'rw-alert ' + (error ? 'is-error' : 'is-success')}>{error || notice}</div>}
+
+    {showLink && <section ref={linkPanel} className="rw-panel rw-link-panel" aria-label="Link a case"><div className="rw-section-heading"><div><h2>Link an existing case</h2><p>Find a case covered by this agreement.</p></div><button className="rw-icon-button" type="button" aria-label="Close case search" onClick={() => setShowLink(false)}><X size={18} /></button></div>
+      {!retainer.isUsable && <p className="rw-pending">Activate the agreement and check its dates before linking a case.</p>}
+      <form onSubmit={linkCase}><label>Find a case<input autoFocus aria-label="Find a case" value={caseSearch} onChange={(event) => { setCaseSearch(event.target.value); setCaseToLink(''); }} placeholder="Case number or party name" /></label>
+        {linkLoading ? <p role="status">Loading available cases…</p> : caseSearch.trim().length < 2 ? <p>Type at least two characters to search.</p> : <label>Matching cases<select aria-label="Matching cases" required value={caseToLink} onChange={(event) => setCaseToLink(event.target.value)}><option value="">{linkableCases.length ? 'Select a case' : 'No available cases match this search'}</option>{linkableCases.map((matter) => <option value={matter._id} key={matter._id}>{matter.caseNo + ' · ' + matter.parties}</option>)}</select></label>}
+        <button type="submit" className="rw-button is-primary" disabled={saving || linkLoading || !caseToLink || !retainer.isUsable}><Plus size={15} />{saving ? 'Linking…' : 'Link case'}</button>
+      </form>
+    </section>}
 
     <section className="rw-fee-hero" id="retainer-overview" aria-label="Fixed monthly retainer fee">
       <div className="rw-fee-value"><span><Wallet size={17} /> Fixed monthly fee</span><strong>{retainer.monthlyFee > 0 ? money(retainer.monthlyFee) : 'Fee not set'}</strong><p>{retainer.monthlyFee > 0 ? 'Agreed fee payable each month' : 'Use Edit agreement to enter the fixed monthly fee.'}</p></div>
@@ -120,13 +133,7 @@ export default function RetainerDetail() {
     <div id="retainer-staff"><RetainerStaffTable cases={linkedCases} /></div>
     <div id="retainer-cases"><RetainerCaseTable key={retainerId} cases={linkedCases} saving={saving} onUnlink={unlinkCase} onLink={() => { void openLink(); }} /></div>
 
-    {showLink && <section className="rw-panel rw-link-panel" aria-label="Link a case"><div className="rw-section-heading"><div><h2>Link an existing case</h2><p>Find a case covered by this agreement.</p></div><button className="rw-icon-button" type="button" aria-label="Close case search" onClick={() => setShowLink(false)}><X size={18} /></button></div>
-      {!retainer.isUsable && <p className="rw-pending">Activate the agreement and check its dates before linking a case.</p>}
-      <form onSubmit={linkCase}><label>Find a case<input autoFocus aria-label="Find a case" value={caseSearch} onChange={(event) => { setCaseSearch(event.target.value); setCaseToLink(''); }} placeholder="Case number or party name" /></label>
-        {linkLoading ? <p role="status">Loading available cases…</p> : caseSearch.trim().length < 2 ? <p>Type at least two characters to search.</p> : <label>Matching cases<select aria-label="Matching cases" required value={caseToLink} onChange={(event) => setCaseToLink(event.target.value)}><option value="">{linkableCases.length ? 'Select a case' : 'No available cases match this search'}</option>{linkableCases.map((matter) => <option value={matter._id} key={matter._id}>{matter.caseNo + ' · ' + matter.parties}</option>)}</select></label>}
-        <button type="submit" className="rw-button is-primary" disabled={saving || linkLoading || !caseToLink || !retainer.isUsable}><Plus size={15} />{saving ? 'Linking…' : 'Link case'}</button>
-      </form>
-    </section>}
+
 
     <section className="rw-panel rw-agreement-details" id="retainer-agreement" aria-label="Agreement details"><div className="rw-section-heading"><div><span className="rw-eyebrow">Agreement record</span><h2>Services & notes</h2></div></div><div className="rw-notes-grid"><div><h3>Services covered</h3><p>{retainer.scope || 'No services specified yet.'}</p></div><div><h3>Internal notes</h3><p>{retainer.notes || 'No internal notes.'}</p></div></div>
       <details className="rw-activity"><summary>Recent activity <span>{activity.length} entries</span></summary>{activity.length ? activity.slice(0, 8).map((event) => <div key={event._id}><strong>{activityLabels[event.type] || 'Agreement updated'}</strong><time>{new Date(event.createdAt).toLocaleDateString('en-GB', { timeZone: 'Africa/Kigali' })}</time><p>{event.note || (event.case ? event.case.caseNo + ' · ' + event.case.parties : 'Retainer agreement updated.')}</p></div>) : <p>No activity recorded yet.</p>}</details>
