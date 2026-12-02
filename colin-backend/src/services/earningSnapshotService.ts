@@ -31,7 +31,8 @@ export async function captureActivityRates(doc: any, workflow: boolean) {
   }
   const [matter, users, stored, previous] = values;
   if (workflow) {
-    const completedKeys = (record: any) => (record?.steps || []).filter((step: any) => step.status === 'Completed').map((step: any) => String(step.stepKey)).sort();
+    const completedKeys = (record: any) => (record?.steps || []).filter((step: any) => step.status === 'Completed')
+      .map((step: any) => `${step.stepKey}:${step.completionBasis || 'approval'}:${step.approvedAt ? +new Date(step.approvedAt) : ''}`).sort();
     doc.$locals.completedStepKeysUnchanged = JSON.stringify(completedKeys(previous)) === JSON.stringify(completedKeys(doc));
   }
   if (!matter) return;

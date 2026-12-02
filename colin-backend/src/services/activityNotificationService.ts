@@ -3,13 +3,13 @@ import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
 import { formatNotificationTime } from '../utils/notificationTime';
 import IndependentTask from '../modules/independentTasks/models/independentTaskModel';
 
-export const notifyPeople = async (identities: string[], notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds'>, options?: { deferEmailQueue?: boolean }) => {
+export const notifyPeople = async (identities: string[], notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds'>, options?: { deferEmailQueue?: boolean; acknowledgedUserIds?: string[] }) => {
   const ids = new Set<string>();
   const users = await Promise.all([...new Set(identities.filter(Boolean))].map(findUserByAssigneeString));
   for (const user of users) {
     if (user && user.isActive !== false) ids.add(String(user._id));
   }
-  if (ids.size) return createNotification({ ...notification, audienceUserIds: [...ids] }, options);
+  if (ids.size) return createNotification({ ...notification, audienceUserIds: [...ids], initiallyReadBy: options?.acknowledgedUserIds || [] }, options);
 };
 
 export const notifyTaskChanges = async (before: any, after: any, independent = false) => {
@@ -39,7 +39,7 @@ export const notifyTaskChanges = async (before: any, after: any, independent = f
     message: `${after.title} has been ${decision}.${after.approvalComment ? `\nFeedback: ${after.approvalComment}` : ''}`, dedupeKey: `TASK_DECISION:${after._id}:${revision}` });
 };
 
-export const notifyMatterParticipants = async (matter: any, notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds' | 'caseId'>, contributors: string[] = [], options?: { deferEmailQueue?: boolean }) => {
+export const notifyMatterParticipants = async (matter: any, notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds' | 'caseId'>, contributors: string[] = [], options?: { deferEmailQueue?: boolean; acknowledgedUserIds?: string[] }) => {
   const identities = [matter.assignedTo, matter.caseAssignments?.initiator, matter.caseAssignments?.reviewer, matter.caseAssignments?.signerApprover, ...contributors];
   if (notification.type === 'DEADLINE_CHANGED') {
     // A deadline amendment can shift downstream work held by temporary contributors.
@@ -54,5 +54,5 @@ export const notifyWorkflowHandoff = async (matter: any, step: any, role: 'Revie
   const identities = delegates.length ? delegates.map(task => task.assignee) : [role === 'Reviewer' ? matter.caseAssignments?.reviewer : matter.caseAssignments?.signerApprover];
   await notifyPeople(identities, { type: role === 'Reviewer' ? 'CASE_MANAGEMENT_REVIEW_REQUESTED' : 'CASE_MANAGEMENT_APPROVAL_REQUESTED',
     title: `${role === 'Reviewer' ? 'Review' : 'Approval'} requested: ${step.title}`, message: `${step.title} on ${matter.caseNo} is ready for your ${role === 'Reviewer' ? 'review' : 'approval'}.`,
-    caseId: String(matter._id), link: `/cases/${matter._id}`, dedupeKey: `CASE_HANDOFF:${matter._id}:${step.stepKey}:${role}:${at.toISOString()}` });
+    caseId: String(matter._id), stepKey: step.stepKey, link: `/cases/${matter._id}?tab=case-management&stepKey=${encodeURIComponent(step.stepKey)}`, dedupeKey: `CASE_HANDOFF:${matter._id}:${step.stepKey}:${role}:${at.toISOString()}` });
 };

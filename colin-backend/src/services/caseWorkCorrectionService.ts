@@ -32,9 +32,10 @@ export async function returnCaseWorkForCorrections(args: {
       const matter: any = await Case.findById(args.caseId).session(session);
       const instance: any = await WorkflowInstance.findOne({ caseId: args.caseId }).session(session);
       if (!matter || !instance) throw new Error('Matter workflow not found.');
-      if (['Closed', 'Temporarily Closed', 'Returned to Intake'].includes(matter.status)) throw new Error('This matter is not open for review.');
       const step: any = instance.steps.find((item: any) => item.stepKey === args.stepKey);
-      if (!step || !['Awaiting Review', 'Awaiting Approval'].includes(step.status)) {
+      const reviewedCompletion = step?.status === 'Completed' && step.completionBasis === 'review' && !step.approvedAt;
+      if (['Temporarily Closed', 'Returned to Intake'].includes(matter.status) || (matter.status === 'Closed' && !reviewedCompletion)) throw new Error('This matter is not open for review.');
+      if (!step || (!['Awaiting Review', 'Awaiting Approval'].includes(step.status) && !reviewedCompletion)) {
         throw new Error('Only work awaiting review or approval can be returned. Refresh the workflow.');
       }
       if (args.delegatedTaskId) {
@@ -69,11 +70,16 @@ export async function returnCaseWorkForCorrections(args: {
       step.doneAt = undefined;
       step.carriedWork = undefined;
       step.completedAt = undefined;
+      step.completionBasis = undefined;
+      step.approvedAt = undefined;
       step.reviewedAt = undefined;
       step.delegatedClaim = task ? { taskId: task._id, role: 'Initiator', claimantName: task.assignee, claimedAt: now } : undefined;
       instance.status = 'Active';
       instance.currentStepKey = step.stepKey;
       await instance.save({ session });
+      if (matter.status === 'Closed') matter.status = 'In Progress';
+      if (matter.workflowProgress) matter.workflowProgress.status = 'In Progress';
+      await (await import('../controllers/workflowController')).updateCaseWorkflowProgress(matter, instance, session);
       if (task) {
         task.status = 'In Progress';
         task.completedAt = undefined;
@@ -98,7 +104,7 @@ export async function returnCaseWorkForCorrections(args: {
   if (user) await notifyUsersById({
     userIds: [String(user._id)], category: 'approvals', notification: {
       type: 'CASE_MANAGEMENT_CHANGES_REQUESTED', title: 'Changes requested', message: reason,
-      caseId: args.caseId, ...(contributorTaskId ? { taskId: contributorTaskId } : {}),
+      caseId: args.caseId, stepKey: args.stepKey, ...(contributorTaskId ? { taskId: contributorTaskId } : {}),
       link: contributorTaskId ? `/matters/independent-tasks/${contributorTaskId}` : `/cases/${args.caseId}`,
     },
   });

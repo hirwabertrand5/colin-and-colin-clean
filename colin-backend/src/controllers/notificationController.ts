@@ -2,10 +2,13 @@ import { Response } from 'express';
 import mongoose from 'mongoose';
 import Notification from '../models/notificationModel';
 import { AuthRequest } from '../middleware/authMiddleware';
+import { resolveHandledNotifications } from '../services/notificationResolutionService';
 
 export const listMyNotifications = async (req: AuthRequest, res: Response) => {
   try {
     if (!req.user?.id) return res.status(401).json({ message: 'Unauthorized.' });
+
+    await resolveHandledNotifications(req.user.id, req.user.role);
 
     const { filter = 'all' } = req.query as any;
     const me = new mongoose.Types.ObjectId(req.user.id);
@@ -63,7 +66,7 @@ export const markOneAsRead = async (req: AuthRequest, res: Response) => {
     if (typeof id !== 'string' || !mongoose.isValidObjectId(id)) return res.status(400).json({ message: 'Invalid notification ID.' });
     const updated = await Notification.findOneAndUpdate(
       { _id: id, $or: [{ audienceUserIds: me }, { audienceRoles: req.user.role }] },
-      { $addToSet: { isReadBy: me } },
+      { $addToSet: { isReadBy: me, isOpenedBy: me } },
       { new: true }
     ).lean();
 

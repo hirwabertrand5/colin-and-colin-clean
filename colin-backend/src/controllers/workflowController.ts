@@ -679,9 +679,10 @@ const completeStepInternal = async (
   // approval nor a submission. Without a distinct 'Done' state a tick either
   // jumped straight past the review chain (leaving the Reviewer nothing to do)
   // or could not be sent to the Reviewer at all. Now the Initiator can submit a
-  // ticked Key Action, the Reviewer forwards it to the Signer/Approver, and only
-  // an approval writes 'Completed'.
+  // ticked Key Action. Review plus quality scoring completes it; the approver
+  // can record a separate sign-off afterwards.
   const previousStepStatus = step.status;
+  const previouslyApproved = Boolean(step.approvedAt || (step.status === 'Completed' && step.completionBasis !== 'review'));
 
   const finalApproval = Boolean(options?.finalApproval);
   // The active template determines the stage sequence. Persisted `stageOrder`
@@ -695,9 +696,10 @@ const completeStepInternal = async (
   const orderedSteps = orderWorkflowSteps<IInstanceStep>(inst.steps || [], orderingTemplate);
 
   if (finalApproval) {
-    // Signed off by the Approver.
     step.status = 'Completed';
-    step.completedAt = new Date();
+    step.completedAt = step.completedAt || new Date();
+    step.completionBasis = step.completionBasis || (finalApproval ? 'approval' : 'review');
+    if (finalApproval) step.approvedAt = step.approvedAt || new Date();
     // Keep the original "work finished" stamp if the work was ticked earlier;
     // otherwise this approval is the first time we saw it finished.
     if (!step.doneAt) step.doneAt = new Date();
@@ -711,7 +713,7 @@ const completeStepInternal = async (
   }
 
   // `currentStepKey` tracks the action still in flight through the review chain:
-  // it stays on the ticked action until it is APPROVED, then moves on. Ticking
+  // it stays on the ticked action until it is completed, then moves on. Ticking
   // does not have to wait for the Reviewer or Approver - the next Key Action
   // unlocks immediately, because "work done" (what ticking records) is checked
   // separately from "approved" when deciding what may be ticked next.
@@ -736,10 +738,10 @@ const completeStepInternal = async (
   await saveWorkflowWithCaseProgress(c, inst);
 
   // Include stage transition info when available
-  if (finalApproval && previousStepStatus !== 'Completed') await notifyMatterParticipants(c, {
+  if (finalApproval && !previouslyApproved) await notifyMatterParticipants(c, {
     type: 'APPROVAL_COMPLETED', title: `Work approved: ${step.title}`, message: `${step.title} has been approved by ${actor.actorName} on ${c.caseNo}.`,
-    link: `/cases/${c._id}`, dedupeKey: `KEY_ACTION_APPROVED:${inst._id}:${stepKey}:${step.completedAt.toISOString()}`,
-  }, (step.independentContributors || []).map((contributor: any) => contributor.name).filter(Boolean), { deferEmailQueue: true });
+    link: `/cases/${c._id}`, dedupeKey: `KEY_ACTION_APPROVED:${inst._id}:${stepKey}:${step.approvedAt.toISOString()}`,
+  }, (step.independentContributors || []).map((contributor: any) => contributor.name).filter(Boolean), { deferEmailQueue: true, acknowledgedUserIds: actor.actorUserId ? [actor.actorUserId] : [] });
   const prevStage = (inst.steps || []).find((s: any) => s.stepKey === stepKey)?.stageKey || 'unknown';
   const newStage = (() => {
     if (!inst.currentStepKey) return undefined;
@@ -755,8 +757,8 @@ const completeStepInternal = async (
     caseId: String(c._id),
     actorName: actor.actorName,
     ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
-    action: 'WORKFLOW_STEP_COMPLETED',
-    message: 'Completed workflow step',
+    action: finalApproval ? 'CASE_MANAGEMENT_APPROVED' : 'WORKFLOW_STEP_COMPLETED',
+    message: finalApproval ? 'Approved workflow step' : 'Completed workflow step',
     detail: stepDetailParts.join(' â€¢ '),
   });
 
@@ -775,7 +777,7 @@ const completeStepInternal = async (
 
   // Notifications for ownership transfer approval (finalization)
   try {
-    if (finalApproval && previousStepStatus !== 'Completed' && String(stepKey).toUpperCase() === 'VOT_12_OWNERSHIP_TRANSFER_APPROVAL') {
+    if (finalApproval && !previouslyApproved && String(stepKey).toUpperCase() === 'VOT_12_OWNERSHIP_TRANSFER_APPROVAL') {
       // Find buyer & seller contacts on the case
       const contacts: any[] = Array.isArray(c.clientContacts) ? c.clientContacts : [];
       const emails = contacts.map((p: any) => String(p.email || '').trim()).filter(Boolean);
@@ -1348,6 +1350,30 @@ export const attachOutputDocument = async (req: AuthRequest, res: Response) => {
 // approval) so the same timeline, progress and audit path is kept.
 export { completeStepInternal as completeStepForCase };
 
+/** Complete reviewed work as soon as a valid matter quality score is present. */
+export const completeReviewedStepsForCase = async (actor: { actorName: string; actorUserId?: string | undefined }, c: any, inst: any, template?: any) => {
+  const score = c.caseManagement?.qualityScore;
+  if (!inst || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) return 0;
+  const ready = inst.steps.filter((step: any) => step.status === 'Awaiting Approval' && step.reviewedAt);
+  if (!ready.length) return 0;
+  const now = new Date();
+  for (const step of ready) {
+    step.status = 'Completed';
+    step.completedAt = now;
+    step.completionBasis = 'review';
+    if (!step.doneAt) step.doneAt = step.submittedAt || step.reviewedAt;
+  }
+  const next = orderWorkflowSteps<any>(inst.steps, template).find(step => step.status !== 'Completed');
+  inst.currentStepKey = next?.stepKey;
+  inst.status = next ? 'Active' : 'Completed';
+  await saveWorkflowWithCaseProgress(c, inst);
+  await writeAudit({ caseId: String(c._id), actorName: actor.actorName,
+    ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}), action: 'WORKFLOW_STEP_COMPLETED',
+    message: 'Completed reviewed and quality-scored Key Actions', detail: ready.map((step: any) => `${step.stepKey}: ${step.title}`).join('; '),
+  });
+  return ready.length;
+};
+
 // Complete a step (admin only)
 export const completeStep = async (req: AuthRequest, res: Response) => {
   try {
@@ -1415,6 +1441,8 @@ export const reopenStep = async (req: AuthRequest, res: Response) => {
     // Reopen the step
     step.status = 'In Progress';
     step.completedAt = undefined;
+    step.completionBasis = undefined;
+    step.approvedAt = undefined;
     step.submittedAt = undefined;
     step.reviewedAt = undefined;
     // Resume the deadline clock: the work is no longer finished.
@@ -1431,7 +1459,10 @@ export const reopenStep = async (req: AuthRequest, res: Response) => {
 
     // Reopening a step is the one explicit operation that may reopen a
     // completed matter. All regular template/case saves preserve Closed.
-    if (wasCompletedMatter) c.status = 'In Progress';
+    if (wasCompletedMatter) {
+      c.status = 'In Progress';
+      if (c.workflowProgress) c.workflowProgress.status = 'In Progress';
+    }
     await saveWorkflowWithCaseProgress(c, inst);
 
     const actor = actorFromReq(req);

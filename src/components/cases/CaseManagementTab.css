@@ -1,0 +1,30 @@
+.case-management-actions .case-management-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--case-action-border, var(--case-action-bg));
+  border-radius: 0.5rem;
+  background: var(--case-action-bg);
+  color: var(--case-action-text, #fff);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: 0 2px 4px rgb(15 23 42 / 15%);
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.case-management-action--review { --case-action-bg: #1d4ed8; --case-action-hover: #1e40af; --case-action-ring: #60a5fa; }
+.case-management-action--forward { --case-action-bg: #6d28d9; --case-action-hover: #5b21b6; --case-action-ring: #a78bfa; }
+.case-management-action--approve { --case-action-bg: #047857; --case-action-hover: #065f46; --case-action-ring: #34d399; }
+.case-management-action--return { --case-action-bg: #f59e0b; --case-action-hover: #fbbf24; --case-action-text: #111827; --case-action-ring: #d97706; }
+
+.case-management-actions .case-management-action:hover:not(:disabled) { background: var(--case-action-hover); }
+.case-management-actions .case-management-action:focus-visible { outline: 3px solid var(--case-action-ring); outline-offset: 3px; }
+.case-management-actions .case-management-action:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.dark .case-management-action--review { --case-action-bg: #2563eb; --case-action-hover: #1d4ed8; --case-action-border: #60a5fa; }
+.dark .case-management-action--forward { --case-action-bg: #7c3aed; --case-action-hover: #6d28d9; --case-action-border: #a78bfa; }
+.dark .case-management-action--approve { --case-action-border: #34d399; }
+.dark .case-management-action--return { --case-action-border: #fbbf24; }

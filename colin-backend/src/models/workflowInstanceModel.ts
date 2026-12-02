@@ -6,10 +6,12 @@ import mongoose, { Schema, Document } from 'mongoose';
 /**
  * Lifecycle of a Key Action.
  *
- *  Not Started -> In Progress -> Done -> Awaiting Review -> Awaiting Approval -> Completed
+ *  Not Started -> In Progress -> Done -> Awaiting Review -> Completed
+ *  Review without a Quality Score uses Awaiting Approval until scoring is saved.
+ *  Final sign-off is recorded separately in approvedAt.
  *
  * 'Done' means the assigned member has ticked the work as finished. It is
- * deliberately distinct from 'Completed' (which means APPROVED) and from
+ * deliberately distinct from 'Completed' (reviewed with quality scored) and from
  * 'Awaiting Review' (which means the Initiator has submitted it). Without that
  * middle state a tick either jumped straight past the review chain - leaving
  * nothing for the Reviewer to do - or could not be sent to the Reviewer at all.
@@ -69,6 +71,9 @@ export interface IInstanceStep {
   startAt?: Date;
   dueAt?: Date;
   completedAt?: Date;
+  /** Reviewed completion earns fees independently of optional final sign-off. */
+  completionBasis?: 'review' | 'approval';
+  approvedAt?: Date;
   /** Case Management: when the Case Initiator submitted the completed work for review. */
   submittedAt?: Date;
   /** Case Management: when the Reviewer reviewed the work and requested approval. */
@@ -274,6 +279,8 @@ const InstanceStepSchema = new Schema<IInstanceStep>(
     startAt: { type: Date },
     dueAt: { type: Date },
     completedAt: { type: Date },
+    completionBasis: { type: String, enum: ['review', 'approval'] },
+    approvedAt: { type: Date },
     submittedAt: { type: Date },
     reviewedAt: { type: Date },
     correctionRequest: {
@@ -461,16 +468,20 @@ WorkflowInstanceSchema.post('save', async function (instance) {
     caseLifecycleCompletedAt: { $exists: true, $ne: null },
     'keyActionKeys.0': { $exists: true },
   };
-  await TaskModel.updateMany(
-    { ...submitted, status: 'Awaiting Review', keyActionKeys: { $not: { $elemMatch: { $nin: completedKeys } } } },
-    { $set: { status: 'Completed', completedAt: new Date() } },
-    options
-  );
-  await TaskModel.updateMany(
-    { ...submitted, status: 'Completed', keyActionKeys: { $elemMatch: { $nin: completedKeys } } },
-    { $set: { status: 'Awaiting Review' }, $unset: { completedAt: 1 } },
-    options
-  );
+  const signedOffKeys = instance.steps.filter(step => step.status === 'Completed' && (step.approvedAt || step.completionBasis !== 'review')).map(step => step.stepKey);
+  for (const group of [
+    { caseRole: { $in: ['Initiator', 'Reviewer'] }, keys: completedKeys },
+    { caseRole: 'Signer/Approver', keys: signedOffKeys },
+  ]) {
+    await TaskModel.updateMany(
+      { ...submitted, caseRole: group.caseRole, status: 'Awaiting Review', keyActionKeys: { $not: { $elemMatch: { $nin: group.keys } } } },
+      { $set: { status: 'Completed', completedAt: new Date() } }, options
+    );
+    await TaskModel.updateMany(
+      { ...submitted, caseRole: group.caseRole, status: 'Completed', keyActionKeys: { $elemMatch: { $nin: group.keys } } },
+      { $set: { status: 'Awaiting Review' }, $unset: { completedAt: 1 } }, options
+    );
+  }
 });
 
 export default mongoose.model<IWorkflowInstance>('WorkflowInstance', WorkflowInstanceSchema);

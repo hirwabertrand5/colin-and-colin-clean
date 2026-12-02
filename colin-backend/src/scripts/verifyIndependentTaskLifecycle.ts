@@ -270,7 +270,8 @@ async function main() {
     await ok('DelegateReviewer', `/independent-tasks/${reviewer._id}/return-for-corrections`, { stepKey: 'action-1', reason: 'One final clarification.' });
     await submit('Winnie', task);
     await submit('DelegateReviewer', reviewer);
-    assert.equal((await state(f)).steps[0].status, 'Awaiting Approval');
+    assert.equal((await state(f)).steps[0].status, 'Completed');
+    assert.equal((await ok('Winnie', `/independent-tasks/${task._id}`)).status, 'Completed');
     pass('Delegated reviewer returns and forwards corrected work without becoming a case assignee');
 
     const approver = await create(f, 'DelegateApprover', 'Signer/Approver');

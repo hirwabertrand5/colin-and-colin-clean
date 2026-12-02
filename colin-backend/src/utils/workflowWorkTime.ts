@@ -19,6 +19,8 @@ export type WorkTimingStep = {
   doneAt?: Date | string;
   submittedAt?: Date | string;
   completedAt?: Date | string;
+  completionBasis?: 'review' | 'approval';
+  approvedAt?: Date | string;
   reviewedAt?: Date | string;
   actions?: Array<{ done?: boolean; doneAt?: Date | string }>;
   carriedWork?: CarriedWorkTiming;
@@ -97,8 +99,8 @@ export function summarizeWorkflowWork(steps: WorkTimingStep[]) {
     else result.pending++;
     if (step.status === 'Done') result.readyToSubmit++;
     if (step.status === 'Awaiting Review') result.awaitingReview++;
-    if (step.status === 'Awaiting Approval') result.awaitingApproval++;
-    if (step.status === 'Completed') result.approved++;
+    if (step.status === 'Awaiting Approval' || (step.status === 'Completed' && step.completionBasis === 'review' && !step.approvedAt)) result.awaitingApproval++;
+    if (step.status === 'Completed' && (step.approvedAt || step.completionBasis !== 'review')) result.approved++;
   }
   return result;
 }

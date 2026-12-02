@@ -6,7 +6,7 @@ import WorkflowTemplate from '../models/workflowTemplateModel';
 import WorkflowInstance from '../models/workflowInstanceModel';
 import type { ResolvedReportRange } from '../utils/reportRange';
 
-const stepFields = 'stepKey title stageKey stageOrder stageTitle stagePercentage percentage order status startAt dueAt completedAt submittedAt reviewedAt doneAt carriedWork actions tpaSnapshots independentContributors custom archivedFromTemplate'.split(' ');
+const stepFields = 'stepKey title stageKey stageOrder stageTitle stagePercentage percentage order status startAt dueAt completedAt completionBasis approvedAt submittedAt reviewedAt doneAt carriedWork actions tpaSnapshots independentContributors custom archivedFromTemplate'.split(' ');
 const stepDetails: Record<string, any> = Object.fromEntries(stepFields.map(field => [field, `$$step.${field}`]));
 stepDetails.actions = { $map: { input: { $ifNull: ['$$step.actions', []] }, as: 'action', in: { done: '$$action.done', doneAt: '$$action.doneAt' } } };
 const stepIdentity = Object.fromEntries('stepKey stageKey percentage status custom archivedFromTemplate'.split(' ').map(field => [field, `$$step.${field}`]));

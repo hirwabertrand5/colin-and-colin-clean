@@ -166,7 +166,7 @@ export const getStaffEarningsReport = async (req: AuthRequest, res: Response) =>
     const [instances, templates, tasks, paidInvoices] = await Promise.all([
       matterIds.length
         ? WorkflowInstance.find({ caseId: { $in: matterIds } }).select(focused
-          ? 'caseId templateId status deletedStepKeys steps.stepKey steps.title steps.stageKey steps.stageOrder steps.stageTitle steps.stagePercentage steps.percentage steps.order steps.status steps.startAt steps.dueAt steps.completedAt steps.submittedAt steps.reviewedAt steps.doneAt steps.carriedWork steps.actions.done steps.actions.doneAt steps.tpaSnapshots steps.independentContributors steps.custom steps.archivedFromTemplate'
+          ? 'caseId templateId status deletedStepKeys steps.stepKey steps.title steps.stageKey steps.stageOrder steps.stageTitle steps.stagePercentage steps.percentage steps.order steps.status steps.startAt steps.dueAt steps.completedAt steps.completionBasis steps.approvedAt steps.submittedAt steps.reviewedAt steps.doneAt steps.carriedWork steps.actions.done steps.actions.doneAt steps.tpaSnapshots steps.independentContributors steps.custom steps.archivedFromTemplate'
           : 'caseId templateId status steps').lean()
         : Promise.resolve([]),
       templateIds.length

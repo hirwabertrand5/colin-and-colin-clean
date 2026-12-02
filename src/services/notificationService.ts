@@ -36,6 +36,8 @@ export interface AppNotification {
 
   createdAt: string;
   isReadBy: string[];
+  isOpenedBy?: string[];
+  resolvedAt?: string;
 }
 
 const handleAuth = (res: Response) => {

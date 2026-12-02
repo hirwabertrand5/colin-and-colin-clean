@@ -18,7 +18,7 @@ import {
 } from '../utils/caseEarnedFees';
 import { buildRoleByName, resolveMemberTpa } from '../utils/workflowPercentages';
 import { canEnterQualityScore, isAllowedQualityScoreRole } from '../utils/caseAssignmentPermissions';
-import { completeStepForCase, reconcileInstanceTemplateWithCanonical } from './workflowController';
+import { completeStepForCase, completeReviewedStepsForCase, reconcileInstanceTemplateWithCanonical } from './workflowController';
 import { identityMatches } from '../utils/caseAssignments';
 import { returnCaseWorkForCorrections } from '../services/caseWorkCorrectionService';
 import { classifyWorkflowWork } from '../utils/workflowWorkTime';
@@ -162,6 +162,8 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
     startAt: step?.startAt,
     dueAt: step?.dueAt,
     completedAt: step?.completedAt,
+    completionBasis: step?.completionBasis,
+    approvedAt: step?.approvedAt,
     submittedAt: step?.submittedAt,
     doneAt: step?.doneAt,
     carriedWork: step?.carriedWork,
@@ -254,6 +256,7 @@ export const getCaseManagement = async (req: AuthRequest, res: Response) => {
   try {
     const ctx = await loadCaseManagementContext(req);
     if (ctx.error || !ctx.caseDoc) return res.status(404).json({ message: 'Case not found.' });
+    await completeReviewedStepsForCase({ actorName: 'System' }, ctx.caseDoc, ctx.inst, ctx.template);
     const state = await buildCaseManagementState({ ...ctx, req });
     return res.json(state);
   } catch (e: any) {
@@ -310,6 +313,7 @@ export const requestReview = async (req: AuthRequest, res: Response) => {
         category: 'approvals',
         notification: {
           type: 'CASE_MANAGEMENT_REVIEW_REQUESTED',
+          stepKey,
           dedupeKey: `CASE_REVIEW:${workflowId}:${stepKey}:${step.submittedAt.toISOString()}`,
           title: 'Review requested',
           message: `${assignments.initiator || actor.actorName} is waiting for your review of "${step.title || stepKey}".`,
@@ -355,7 +359,7 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
 
     step.status = 'Awaiting Approval';
     step.reviewedAt = new Date();
-    await ctx.inst.save();
+    if (!await completeReviewedStepsForCase(actorFromReq(req), ctx.caseDoc, ctx.inst, ctx.template)) await ctx.inst.save();
 
     const workflowId = String(ctx.inst._id);
     const actor = actorFromReq(req);
@@ -377,6 +381,7 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
         category: 'approvals',
         notification: {
           type: 'CASE_MANAGEMENT_APPROVAL_REQUESTED',
+          stepKey,
           dedupeKey: `CASE_APPROVAL:${workflowId}:${stepKey}:${step.reviewedAt.toISOString()}`,
           title: 'Approval requested',
           message: `${assignments.reviewer || actor.actorName} is waiting for your approval of "${step.title || stepKey}".`,
@@ -412,11 +417,11 @@ export const approveStep = async (req: AuthRequest, res: Response) => {
 
     const step: any = (ctx.inst.steps || []).find((s: any) => s.stepKey === stepKey);
     if (!step) return res.status(404).json({ message: 'Key Action not found.' });
-    if (String(step.status || '').toLowerCase() === 'completed') {
-      return res.status(400).json({ message: 'This Key Action is already completed.' });
-    }
     const current = String(step.status || '');
-    if (current !== 'Awaiting Approval') {
+    if (step.approvedAt || (current === 'Completed' && step.completionBasis !== 'review')) {
+      return res.json(await buildCaseManagementState({ ...ctx, req }));
+    }
+    if (current !== 'Awaiting Approval' && !(current === 'Completed' && step.completionBasis === 'review')) {
       return res.status(400).json({ message: 'The work must be awaiting review or approval before it can be approved.' });
     }
 
@@ -460,7 +465,7 @@ export const setQualityScore = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Only the Reviewer or Approver of this matter, or a Managing Partner, Partner or Executive Assistant, can enter the Quality Score. The Case Initiator cannot.' });
     }
 
-    const score = Number(qualityScore);
+    const score = qualityScore === null || qualityScore === undefined || typeof qualityScore === 'boolean' || String(qualityScore).trim() === '' ? NaN : Number(qualityScore);
     if (!Number.isFinite(score) || score < 0 || score > 100) {
       return res.status(400).json({ message: 'Quality Score must be a number between 0 and 100.' });
     }
@@ -472,7 +477,7 @@ export const setQualityScore = async (req: AuthRequest, res: Response) => {
       qualityScoredBy: req.user?.name || 'System',
       qualityScoredAt: now,
     };
-    await ctx.caseDoc.save();
+    if (!await completeReviewedStepsForCase(actorFromReq(req), ctx.caseDoc, ctx.inst, ctx.template)) await ctx.caseDoc.save();
 
     const actor = actorFromReq(req);
     await writeAudit({

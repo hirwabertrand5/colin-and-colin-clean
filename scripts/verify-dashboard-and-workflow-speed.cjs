@@ -211,15 +211,22 @@ async function main() {
 
     async function openManagement(status, role) {
       workflow = freshWorkflow(); workflow.steps.forEach(item => { item.status = status; });
+      if (role === 'approver') workflow.steps.forEach(item => { item.completionBasis = 'review'; });
       managementRole = role; managementWrites = [];
       const page = await openWorkflow(false);
       await page.getByRole('button', { name: 'Case Management', exact: true }).click();
-      await page.getByRole('button', { name: role === 'initiator' ? 'Send to Reviewer' : 'Send to Signer / Approver', exact: true }).first().waitFor();
+      await page.getByRole('button', { name: role === 'initiator' ? 'Send to Reviewer' : role === 'approver' ? 'Approve / Sign Off' : 'Complete Review & Send to Approver', exact: true }).first().waitFor();
       return page;
     }
     for (const role of ['initiator', 'reviewer']) {
       const management = await openManagement(role === 'initiator' ? 'Done' : 'Awaiting Review', role);
-      const label = role === 'initiator' ? 'Send to Reviewer' : 'Send to Signer / Approver';
+      const label = role === 'initiator' ? 'Send to Reviewer' : 'Complete Review & Send to Approver';
+      for (const theme of ['light', 'dark']) {
+        await management.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+        const colors = await management.getByRole('button', { name: label, exact: true }).first().evaluate(button => ({ background: getComputedStyle(button).backgroundColor, color: getComputedStyle(button).color }));
+        assert.equal(colors.color, 'rgb(255, 255, 255)', 'Workflow actions use clearly readable white text');
+        assert.notEqual(colors.background, 'rgba(0, 0, 0, 0)', 'Workflow actions have a visible solid color');
+      }
       for (let index = 0; index < 2; index++) {
         const button = management.getByRole('button', { name: label, exact: true }).first();
         assert(await button.isEnabled(), 'Another action remains available during a pending save');
@@ -234,6 +241,15 @@ async function main() {
       assert(workflow.steps.slice(0, 2).every(item => item.status === (role === 'initiator' ? 'Awaiting Review' : 'Awaiting Approval')));
       await management.close();
     }
+    const signoff = await openManagement('Completed', 'approver');
+    for (const theme of ['light', 'dark']) {
+      await signoff.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+      for (const [label, background, color] of [['Approve / Sign Off', 'rgb(4, 120, 87)', 'rgb(255, 255, 255)'], ['Return for corrections', 'rgb(245, 158, 11)', 'rgb(17, 24, 39)']]) {
+        const colors = await signoff.getByRole('button', { name: label, exact: true }).first().evaluate(button => ({ background: getComputedStyle(button).backgroundColor, color: getComputedStyle(button).color }));
+        assert.equal(colors.background, background); assert.equal(colors.color, color);
+      }
+    }
+    await signoff.close();
     const refused = await openManagement('Done', 'initiator'); fail = true;
     await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
     await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
@@ -242,8 +258,8 @@ async function main() {
     assert.equal(await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).count(), 3, 'Refused submissions restore the saved state');
     await refused.close();
     assert.deepEqual(errors, [], 'No dashboard or workflow runtime errors');
-    assert(timings.filter(item => !item.action.startsWith('dashboard')).every(item => item.ms < 1000), 'Workflow feedback must remain under a second even when actual saves are deliberately delayed');
     console.table(timings);
+    assert(timings.filter(item => !item.action.startsWith('dashboard')).every(item => item.ms < 1000), 'Workflow feedback must remain under a second even when actual saves are deliberately delayed');
     console.log('PASS: immediate ticks/next-action unlock, ordered durable saves, add/delete/amend feedback, no workflow reload, failure rollback and dependent cancellation');
   } finally {
     if (browser) await browser.close();

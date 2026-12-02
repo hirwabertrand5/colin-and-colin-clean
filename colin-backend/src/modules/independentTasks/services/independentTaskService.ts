@@ -26,7 +26,7 @@ import IndependentTaskHistory, {
 } from '../models/independentTaskHistoryModel';
 import { caseMatchesAssignee } from '../../../utils/caseAssignments';
 import { deleteStoredFile, storeUploadedFile } from '../../../services/fileStorageService';
-import { buildUpdatedInstanceSteps, completeStepForCase, updateCaseWorkflowProgress } from '../../../controllers/workflowController';
+import { buildUpdatedInstanceSteps, completeStepForCase, completeReviewedStepsForCase, updateCaseWorkflowProgress } from '../../../controllers/workflowController';
 import { orderWorkflowSteps } from '../../../utils/workflowSchedule';
 import { computeCaseEarnedFees, computeStepTimelinessAt, normalizeEffectiveWorkflowSteps } from '../../../utils/caseEarnedFees';
 import { allocateCollectedValueAcrossKeyActions, calculateCollectedKeyActionEarnings } from '../../../utils/keyActionEarnings';
@@ -193,13 +193,15 @@ const publicKeyActions = (inst: any, template: any) => {
   })).filter((step) => Boolean(step.key));
 };
 
-const keyActionIsReadyForRole = (role: IndependentTaskCaseRole, status: string) => {
+const keyActionIsReadyForRole = (role: IndependentTaskCaseRole, status: string, step?: any) => {
   // Initiators can reserve only untouched work. In Progress and Done signal
   // work already begun in the case workflow and must never be claimed anew.
   if (role === 'Initiator') return status === 'Not Started';
   if (role === 'Reviewer') return status === 'Awaiting Review';
-  return status === 'Awaiting Approval';
+  return status === 'Awaiting Approval' || (status === 'Completed' && step?.completionBasis === 'review' && !step?.approvedAt);
 };
+
+const hasPendingSignoff = (inst: any) => inst.steps.some((step: any) => keyActionIsReadyForRole('Signer/Approver', step.status, step));
 
 const delegatedKeyActionOptions = (inst: any, template: any) => {
   const steps = orderWorkflowSteps<any>(normalizeEffectiveWorkflowSteps(inst, template), template);
@@ -211,7 +213,7 @@ const delegatedKeyActionOptions = (inst: any, template: any) => {
       const eligibleRoles = {
         Initiator: keyActionIsReadyForRole('Initiator', status) && !claimed,
         Reviewer: keyActionIsReadyForRole('Reviewer', status) && !claimed,
-        'Signer/Approver': keyActionIsReadyForRole('Signer/Approver', status) && !claimed,
+        'Signer/Approver': keyActionIsReadyForRole('Signer/Approver', status, step) && !claimed,
       };
       const unavailableReason = claimed
         ? 'Reserved by another active delegated task.'
@@ -328,7 +330,10 @@ const reserveDelegatedKeyActions = async (args: {
           steps: {
             $elemMatch: {
               stepKey: key,
-              status: expectedStatus,
+              ...(args.role === 'Signer/Approver' ? { $or: [
+                { status: 'Awaiting Approval' },
+                { status: 'Completed', completionBasis: 'review', approvedAt: null },
+              ] } : { status: expectedStatus }),
               'delegatedClaim.taskId': { $exists: false },
             },
           },
@@ -436,6 +441,8 @@ const buildCaseTaskMetrics = async (task: any, knownMatter?: any) => {
       lifecycleStatus: task.status === 'Cancelled'
         ? 'Cancelled'
         : task.status === 'Closed' ? 'Closed'
+        : role === 'Signer/Approver' && selectedSteps.some((step: any) => keyActionIsReadyForRole(role, step.status, step))
+          ? 'Awaiting Approval'
         : selectedSteps.length && selectedSteps.every((step: any) => step.status === 'Completed')
           ? 'Completed'
           : selectedSteps.some((step: any) => step.correctionRequest && !step.correctionRequest.resolvedAt)
@@ -455,6 +462,8 @@ const buildCaseTaskMetrics = async (task: any, knownMatter?: any) => {
         additional: step?.addedFromIndependentTask === true,
         originalResponsibleRole: cleanString(step?.responsibleRole) || undefined,
         completed: cleanString(step?.status) === 'Completed',
+        completionBasis: step.completionBasis,
+        approvedAt: step.approvedAt,
         contributedByTask: contributedSteps.includes(step),
         correctionRequest: step.correctionRequest,
         reviewHistory: step.reviewHistory || [],
@@ -748,7 +757,7 @@ export const independentTaskService = {
     if (!mongoose.Types.ObjectId.isValid(caseId)) throw new Error('Invalid matter id.');
     if (!canDelegateRole(req.user?.role)) throw new Error('You are not authorized to delegate case Key Actions.');
     const { caseDoc, inst, template } = await loadCaseTaskContext(caseId);
-    if (['Closed', 'Temporarily Closed', 'Returned to Intake'].includes(cleanString(caseDoc.status))) {
+    if (['Temporarily Closed', 'Returned to Intake'].includes(cleanString(caseDoc.status)) || (caseDoc.status === 'Closed' && !hasPendingSignoff(inst))) {
       throw new Error('Delegated case work is unavailable for this matter status.');
     }
     return {
@@ -765,7 +774,7 @@ export const independentTaskService = {
       // Return the live instance actions, including locked or reserved rows,
       // so the form can explain why a future action cannot be selected rather
       // than silently bypassing the established workflow sequence.
-      keyActions: delegatedKeyActionOptions(inst, template).filter((step) => ['Not Started', 'Awaiting Review', 'Awaiting Approval'].includes(step.status)),
+      keyActions: delegatedKeyActionOptions(inst, template).filter((step) => ['Not Started', 'Awaiting Review', 'Awaiting Approval'].includes(step.status) || step.eligibility['Signer/Approver']),
     };
   },
 
@@ -837,7 +846,8 @@ export const independentTaskService = {
         // latest state, rather than writing an old preview over current work.
         const context = requestedCaseRole ? await loadCaseTaskContext(relatedMatterId, session) : null;
         if (context) {
-          if (['Closed', 'Temporarily Closed', 'Returned to Intake'].includes(cleanString(context.caseDoc.status))) {
+          if (['Temporarily Closed', 'Returned to Intake'].includes(cleanString(context.caseDoc.status)) ||
+            (context.caseDoc.status === 'Closed' && !(requestedCaseRole === 'Signer/Approver' && hasPendingSignoff(context.inst)))) {
             throw new Error('Delegated case work is unavailable for this matter status.');
           }
           const options = delegatedKeyActionOptions(context.inst, context.template);
@@ -1234,7 +1244,7 @@ export const independentTaskService = {
         const { inst, template } = await loadCaseTaskContext(matterId);
         const selectable = new Map(
           delegatedKeyActionOptions(inst, template)
-            .filter((step) => step.status !== 'Completed')
+            .filter((step) => step.status !== 'Completed' || step.eligibility['Signer/Approver'])
             .map((step) => [step.key, step])
         );
         if (keyActionKeys.some((key) => !selectable.has(key))) {
@@ -1361,7 +1371,7 @@ export const independentTaskService = {
           if (!instance) throw new Error('The matter workflow is no longer available.');
           for (const key of keyActionKeysFrom(task.keyActionKeys)) {
             const step = instance.steps.find((item: any) => item.stepKey === key);
-            if (!step || (step.delegatedClaim?.taskId && String(step.delegatedClaim.taskId) !== String(task._id)) || !keyActionIsReadyForRole(task.caseRole, cleanString(step.status))) {
+            if (!step || (step.delegatedClaim?.taskId && String(step.delegatedClaim.taskId) !== String(task._id)) || !keyActionIsReadyForRole(task.caseRole, cleanString(step.status), step)) {
               throw new Error('A selected Key Action is no longer available for this delegated work.');
             }
             if (task.caseRole === 'Initiator') step.status = 'In Progress';
@@ -1410,12 +1420,12 @@ export const independentTaskService = {
     if (allSelected.some((step: any) => !step)) throw new Error('A selected Key Action is no longer available.');
     const corrections = allSelected.filter((step: any) => task.caseRole === 'Initiator' && step?.correctionRequest && !step.correctionRequest.resolvedAt && String(step.correctionRequest.contributorTaskId || '') === String(task._id));
     const selected = corrections.length ? corrections : allSelected.filter((step: any) =>
-      keyActionIsReadyForRole(task.caseRole, cleanString(step.status)) ||
+      keyActionIsReadyForRole(task.caseRole, cleanString(step.status), step) ||
       (task.caseRole === 'Initiator' && step.status === 'In Progress' && String(step.delegatedClaim?.taskId || '') === String(task._id))
     );
     if (!selected.length) throw new Error('No selected Key Actions are ready for this lifecycle stage. Refresh the workflow.');
     if (selected.some((step: any) => !step)) throw new Error('A selected Key Action is no longer available.');
-    if (selected.some((step: any) => cleanString(step.status) === 'Completed')) {
+    if (selected.some((step: any) => cleanString(step.status) === 'Completed' && !keyActionIsReadyForRole(task.caseRole, step.status, step))) {
       throw new Error('One or more selected Key Actions are already completed.');
     }
 
@@ -1433,7 +1443,7 @@ export const independentTaskService = {
     })) {
       throw new Error('One or more Key Actions are reserved by another active delegated task.');
     }
-    if (selected.some((step: any) => !keyActionIsReadyForRole(role, cleanString(step?.status)) && !(role === 'Initiator' && step.status === 'In Progress' && String(step.delegatedClaim?.taskId || '') === String(task._id)))) {
+    if (selected.some((step: any) => !keyActionIsReadyForRole(role, cleanString(step?.status), step) && !(role === 'Initiator' && step.status === 'In Progress' && String(step.delegatedClaim?.taskId || '') === String(task._id)))) {
       throw new Error('One or more Key Actions are no longer at the required case-work lifecycle step. Refresh and try again.');
     }
     const now = new Date();
@@ -1472,7 +1482,7 @@ export const independentTaskService = {
         selectedStep.status = 'Awaiting Approval';
         selectedStep.reviewedAt = now;
       } else {
-        if (currentStatus !== 'Awaiting Approval') {
+        if (!keyActionIsReadyForRole(role, currentStatus, selectedStep)) {
           throw new Error(`"${selectedStep.title}" must be awaiting approval before it can be completed.`);
         }
         await completeStepForCase(actionActor, caseDoc, inst, selectedStep.stepKey, { finalApproval: true });
@@ -1506,9 +1516,8 @@ export const independentTaskService = {
       }
     }
 
-    await inst.save();
-    // A handoff is not final completion: the same Key Actions still need
-    // their normal review and approval before the task can display Completed.
+    if (!await completeReviewedStepsForCase(actionActor, caseDoc, inst, template)) await inst.save();
+    // Reviewed, quality-scored Key Actions complete their submitted tasks.
     const allApproved = allSelected.every((step: any) => step.status === 'Completed');
     task.status = allApproved ? 'Completed' : 'Awaiting Review';
     if (allApproved) task.completedAt = task.completedAt || now;

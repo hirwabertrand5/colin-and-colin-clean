@@ -63,6 +63,7 @@ import './DashboardLayout.css';
 
 import companyLogoDark from '../../assets/logo-colin-dark-mode.png';
 import { getUnreadNotificationCount } from '../../services/notificationService';
+import { subscribeDataChanges } from '../../services/navigationRequest';
 
 interface DashboardLayoutProps {
   user: User;
@@ -384,7 +385,13 @@ export default function DashboardLayout({ user, onLogout, children }: DashboardL
   // Load once + poll every 30s
   useEffect(() => {
     const t = window.setInterval(refreshUnreadCount, 30000);
-    return () => window.clearInterval(t);
+    let refreshTimer: number | undefined;
+    const unsubscribe = subscribeDataChanges(() => {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(refreshUnreadCount, 150);
+    });
+    window.addEventListener('focus', refreshUnreadCount);
+    return () => { window.clearInterval(t); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refreshUnreadCount); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

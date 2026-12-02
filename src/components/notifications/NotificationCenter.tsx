@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { buildCaseManagementLink } from '../../utils/caseWorkspaceLinks';
+import { subscribeDataChanges } from '../../services/navigationRequest';
 
 import usePageTitle from '../../hooks/usePageTitle';
 import AdditionalNotificationPreferences from './AdditionalNotificationPreferences';
@@ -108,9 +109,9 @@ export default function NotificationCenter() {
 
   const userId = getUserId();
 
-  const loadNotifications = async (f = filter) => {
+  const loadNotifications = async (f = filter, quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError('');
       const data = await listNotifications(f);
       setItems(data);
@@ -138,6 +139,15 @@ export default function NotificationCenter() {
 
   useEffect(() => {
     loadNotifications(filter);
+    let refreshTimer: number | undefined;
+    const refresh = () => void loadNotifications(filter, true);
+    const interval = window.setInterval(refresh, 30000);
+    const unsubscribe = subscribeDataChanges(() => {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(refresh, 150);
+    });
+    window.addEventListener('focus', refresh);
+    return () => { window.clearInterval(interval); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refresh); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
 
@@ -147,7 +157,7 @@ export default function NotificationCenter() {
 
   const isRead = (n: AppNotification) => {
     if (!userId) return false;
-    return (n.isReadBy || []).some((id) => String(id) === String(userId));
+    return Boolean(n.resolvedAt) || (n.isReadBy || []).some((id) => String(id) === String(userId));
   };
 
   const unreadCount = useMemo(() => items.filter((n) => !isRead(n)).length, [items]);
@@ -316,6 +326,7 @@ export default function NotificationCenter() {
                     </div>
 
                     <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{n.message}</p>
+                    {n.resolvedAt ? <p className="mb-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">Handled · Automatically marked as read and opened</p> : null}
 
                     <div className="flex items-center justify-between">
                       <p className="text-xs text-gray-500 dark:text-gray-500">{time}</p>

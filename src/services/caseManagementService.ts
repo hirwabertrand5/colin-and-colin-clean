@@ -33,6 +33,8 @@ export type CaseManagementStep = {
   startAt?: string;
   dueAt?: string;
   completedAt?: string;
+  completionBasis?: 'review' | 'approval';
+  approvedAt?: string;
   submittedAt?: string;
   doneAt?: string;
   carriedWork?: CarriedWorkTiming;

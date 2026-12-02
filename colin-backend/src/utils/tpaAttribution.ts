@@ -24,7 +24,9 @@ export function resolveTpaAttribution(caseDoc: any, step: any, role: CaseAssignm
     at = ticks.length ? new Date(Math.max(...ticks.map((date: Date) => +date)))
       : resolveDeadlineDateTime(step?.doneAt) || resolveDeadlineDateTime(step?.submittedAt) || resolveDeadlineDateTime(fallback);
   } else if (role === 'Reviewer') at = resolveDeadlineDateTime(step?.reviewedAt) || (!step ? resolveDeadlineDateTime(fallback) : undefined);
-  else at = resolveDeadlineDateTime(step?.completedAt) || (!step ? resolveDeadlineDateTime(fallback) : undefined);
+  else at = resolveDeadlineDateTime(step?.approvedAt) ||
+    (step?.completionBasis !== 'review' ? resolveDeadlineDateTime(step?.completedAt) : undefined) ||
+    (!step ? resolveDeadlineDateTime(fallback) : undefined);
   const name = delegated?.name || resolveCaseAssignmentOwnerAt(caseDoc, role, at);
   return { name, at, delegated };
 }

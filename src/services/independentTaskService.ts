@@ -95,7 +95,7 @@ export interface IndependentTaskCaseWork {
   role: IndependentTaskCaseRole;
   currency: string;
   lifecycleStatus: 'Ready' | 'In Progress' | 'Awaiting Review' | 'Awaiting Approval' | 'Changes Requested' | 'Completed' | 'Closed' | 'Cancelled' | 'Submitted to Reviewer' | 'Submitted to Approver' | 'Approved';
-  selectedKeyActions: Array<IndependentTaskKeyActionOption & { completed: boolean; contributedByTask: boolean }>;
+  selectedKeyActions: Array<IndependentTaskKeyActionOption & { completed: boolean; contributedByTask: boolean; completionBasis?: 'review' | 'approval'; approvedAt?: string }>;
   performedKeyActions: number;
   completedKeyActions: number;
   tpaPercent: number;

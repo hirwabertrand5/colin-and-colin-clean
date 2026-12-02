@@ -12,6 +12,8 @@ export const createNotification = async (payload: {
 
   audienceUserIds?: string[];
   audienceRoles?: string[];
+  /** Recipients who performed the action already know its result (in-app only). */
+  initiallyReadBy?: string[];
 
   link?: string;
   dedupeKey?: string;
@@ -19,6 +21,7 @@ export const createNotification = async (payload: {
 
   caseId?: string;
   taskId?: string;
+  stepKey?: string;
   eventId?: string;
 
   fundId?: string;
@@ -42,12 +45,15 @@ export const createNotification = async (payload: {
 
     audienceUserIds: (payload.audienceUserIds || []).map((id) => new mongoose.Types.ObjectId(id)),
     audienceRoles: payload.audienceRoles || [],
+    isReadBy: (payload.initiallyReadBy || []).filter(id => payload.audienceUserIds?.includes(id)).map(id => new mongoose.Types.ObjectId(id)),
+    isOpenedBy: (payload.initiallyReadBy || []).filter(id => payload.audienceUserIds?.includes(id)).map(id => new mongoose.Types.ObjectId(id)),
   };
   if (payload.link) notificationPayload.link = payload.link;
   if (payload.dedupeKey) notificationPayload.dedupeKey = payload.dedupeKey;
   if (payload.dedupeKey) notificationPayload.eventKey = payload.dedupeKey;
   if (payload.caseId) notificationPayload.caseId = new mongoose.Types.ObjectId(payload.caseId);
   if (payload.taskId) notificationPayload.taskId = new mongoose.Types.ObjectId(payload.taskId);
+  if (payload.stepKey) notificationPayload.stepKey = payload.stepKey;
   if (payload.eventId) notificationPayload.eventId = new mongoose.Types.ObjectId(payload.eventId);
   if (payload.fundId) notificationPayload.fundId = new mongoose.Types.ObjectId(payload.fundId);
   if (payload.expenseId) notificationPayload.expenseId = new mongoose.Types.ObjectId(payload.expenseId);

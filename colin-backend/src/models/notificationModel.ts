@@ -34,12 +34,15 @@ export interface INotification extends Document {
 
   caseId?: mongoose.Types.ObjectId;
   taskId?: mongoose.Types.ObjectId;
+  stepKey?: string;
   eventId?: mongoose.Types.ObjectId;
 
   fundId?: mongoose.Types.ObjectId;
   expenseId?: mongoose.Types.ObjectId;
 
   isReadBy: mongoose.Types.ObjectId[];
+  isOpenedBy: mongoose.Types.ObjectId[];
+  resolvedAt?: Date;
 
   createdAt: Date;
   updatedAt: Date;
@@ -65,12 +68,15 @@ const NotificationSchema = new Schema<INotification>(
 
     caseId: { type: Schema.Types.ObjectId, ref: 'Case' },
     taskId: { type: Schema.Types.ObjectId, ref: 'Task' },
+    stepKey: { type: String },
     eventId: { type: Schema.Types.ObjectId, ref: 'Event' },
 
     fundId: { type: Schema.Types.ObjectId, ref: 'PettyCashFund' },
     expenseId: { type: Schema.Types.ObjectId, ref: 'PettyCashExpense' },
 
     isReadBy: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
+    isOpenedBy: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
+    resolvedAt: { type: Date },
   },
   { timestamps: true }
 );

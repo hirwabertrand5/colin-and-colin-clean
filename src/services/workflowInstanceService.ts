@@ -38,6 +38,8 @@ export type WorkflowInstance = {
     startAt?: string;
     dueAt?: string;
     completedAt?: string;
+    completionBasis?: 'review' | 'approval';
+    approvedAt?: string;
     /** Case Management: when the Initiator submitted the completed work for review. */
     submittedAt?: string;
     /** Case Management: when the Reviewer reviewed the work and requested approval. */

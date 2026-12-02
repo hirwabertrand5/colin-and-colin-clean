@@ -1,4 +1,5 @@
 import ContributionBadge from '../ui/ContributionBadge';
+import './CaseManagementTab.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { OptimisticMutationQueue } from '../../utils/optimisticMutationQueue';
 import { toast } from 'sonner';
@@ -55,7 +56,7 @@ const LIFECYCLE_LABEL: Record<string, string> = {
   Done: 'Done - awaiting submission',
   'Awaiting Review': 'Awaiting review',
   'Awaiting Approval': 'Awaiting approval',
-  Completed: 'Completed (approved)',
+  Completed: 'Completed',
 };
 export default function CaseManagementTab({ caseId, currentUserName, currentUserEmail, onWorkflowChanged, onDocumentsChanged, focusStepKey }: Props) {
   void currentUserName;
@@ -189,11 +190,11 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     step.status !== 'Awaiting Approval' &&
     step.status === 'Awaiting Review';
 
-  // The Signer/Approver is the only role that signs work off as 'Completed'.
+  // Final sign-off remains available after reviewed work has completed.
   const canApprove = (step: CaseManagementStep) =>
     (myRole === 'approver' || myRole === 'admin') &&
-    step.status !== 'Completed' &&
-    step.status === 'Awaiting Approval';
+    !step.approvedAt &&
+    (step.status === 'Awaiting Approval' || (step.status === 'Completed' && step.completionBasis === 'review'));
 
   const refresh = (next: CaseManagementState) => {
     mutationQueue.current?.reset(next);
@@ -210,7 +211,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     mutationQueue.current?.enqueue({
       key: `${action}:${step.stepKey}`,
       apply: current => ({ ...current, steps: current.steps.map(item => item.stepKey === step.stepKey
-        ? { ...item, status, ...(action === 'review' ? { submittedAt: at } : action === 'approval' ? { reviewedAt: at } : { completedAt: at }) }
+        ? { ...item, status, ...(action === 'review' ? { submittedAt: at } : action === 'approval' ? { reviewedAt: at, ...(status === 'Completed' ? { completedAt: at, completionBasis: 'review' as const } : {}) } : { approvedAt: at, completedAt: item.completedAt || at }) }
         : item) }),
       save: async () => {
         try { return await save(); }
@@ -222,13 +223,13 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   const doRequestReview = (step: CaseManagementStep) => canRequestReview(step)
     ? runStepAction(step, 'review', 'Awaiting Review', () => requestReview(caseId, step.stepKey), 'Failed to request review.') : undefined;
   const doRequestApproval = (step: CaseManagementStep) => canRequestApproval(step)
-    ? runStepAction(step, 'approval', 'Awaiting Approval', () => requestApproval(caseId, step.stepKey), 'Failed to request approval.') : undefined;
+    ? runStepAction(step, 'approval', state?.qualityScore != null ? 'Completed' : 'Awaiting Approval', () => requestApproval(caseId, step.stepKey), 'Failed to request approval.') : undefined;
   const doApprove = (step: CaseManagementStep) => canApprove(step)
     ? runStepAction(step, 'approve', 'Completed', () => approveKeyAction(caseId, step.stepKey), 'Failed to approve key action.') : undefined;
 
   const doSaveQualityScore = async () => {
     if (mutationQueue.current?.size || busy || qualitySaving) return;
-    const score = Number(qualityDraft);
+    const score = qualityDraft.trim() === '' ? NaN : Number(qualityDraft);
     if (!Number.isFinite(score) || score < 0 || score > 100) {
       setErr('Quality Score must be a number between 0 and 100.');
       return;
@@ -331,7 +332,7 @@ function CaseLifecycleBanner({ state }: { state: CaseManagementState }) {
   const completed = steps.filter((s) => s.status === 'Completed').length;
   const firstOpen = steps.find((s) => s.status !== 'Completed');
   const current = firstOpen ? LIFECYCLE_LABEL[firstOpen.status] || firstOpen.status : 'Completed';
-  const phases = ['Created', 'Initiator works', 'Review', 'Approval', 'Key Action completed'];
+  const phases = ['Created', 'Initiator works', 'Review', 'Quality scored', 'Key Action completed'];
   const activeIndex =
     completed >= total
       ? 4
@@ -432,7 +433,7 @@ function AssignedMembersCard({ state }: { state: CaseManagementState }) {
                     </div>
                     {member.userRole ? <span className="ml-1 text-xs text-gray-500 dark:text-gray-400">({member.userRole})</span> : null}
                     {member.isCurrentAssignment === false ? <div className="mt-1 text-xs font-normal text-gray-500 dark:text-gray-400">Completed work and earned fee retained.</div> : null}
-                    {member.isIndependentContributor ? <div className="mt-1 text-xs font-normal text-blue-700 dark:text-blue-300">Delegated Key Actions: {member.performedKeyActions || 0} performed · {member.completedKeyActions || 0} approved</div> : null}
+                    {member.isIndependentContributor ? <div className="mt-1 text-xs font-normal text-blue-700 dark:text-blue-300">Delegated Key Actions: {member.performedKeyActions || 0} performed · {member.completedKeyActions || 0} completed</div> : null}
                   </td>
                   <td
                     className="px-3 py-2 text-right text-gray-600 dark:text-gray-300"
@@ -466,7 +467,7 @@ function QualityScorePanel({ state, qualityDraft, onDraft, onSave, saving }: { s
           <div>
             <div className="text-sm font-semibold text-gray-900 dark:text-gray-100">Quality Score</div>
             <div className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-              Matter-level quality, entered by the Reviewer or the Signer/Approver through Case Management.
+              Reviewed Key Actions complete and become eligible for earned fees once this score is saved. Final approval remains optional.
             </div>
           </div>
         </div>
@@ -796,10 +797,12 @@ function KeyActionsList(props: {
                 ) : null}
                 {step.completedAt ? (
                   <div>
-                    <span className="font-medium text-gray-500 dark:text-gray-400">Approved:</span>{' '}
+                    <span className="font-medium text-gray-500 dark:text-gray-400">Completed:</span>{' '}
                     {formatWorkDateTime(step.completedAt)}
                   </div>
                 ) : null}
+                {step.approvedAt ? <div><span className="font-medium text-gray-500 dark:text-gray-400">Approved:</span>{' '}{formatWorkDateTime(step.approvedAt)}</div> : null}
+                {step.status === 'Completed' && step.completionBasis === 'review' && !step.approvedAt ? <div className="font-medium text-emerald-700 dark:text-emerald-300">Review complete · Final sign-off optional</div> : null}
               </div>
 
               {step.correctionRequest && !step.correctionRequest.resolvedAt && (
@@ -808,15 +811,15 @@ function KeyActionsList(props: {
                   <p className="mt-1 whitespace-pre-wrap">{step.correctionRequest.reason}</p>
                 </div>
               )}
-              {step.status !== 'Completed' && (canRequestReview(step) || canRequestApproval(step) || canApprove(step)) && (
-                <div className="flex flex-wrap items-center gap-2 border-t border-gray-100 px-5 py-3 dark:border-gray-700">
+              {(canRequestReview(step) || canRequestApproval(step) || canApprove(step)) && (
+                <div className="case-management-actions flex flex-wrap items-center gap-2 border-t border-gray-100 px-5 py-3 dark:border-gray-700">
                   {canRequestReview(step) && (
                     <button
                       type="button"
                       onClick={() => onRequestReview(step)}
                       disabled={stepBusy}
                       title="Send the completed work to the Reviewer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="case-management-action case-management-action--review"
                     >
                       <Send className="h-3.5 w-3.5" /> Send to Reviewer
                     </button>
@@ -826,9 +829,9 @@ function KeyActionsList(props: {
                       type="button"
                       onClick={() => onRequestApproval(step)}
                       disabled={stepBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                      className="case-management-action case-management-action--forward"
                     >
-                      <Send className="h-3.5 w-3.5" /> Send to Signer / Approver
+                      <ClipboardCheck className="h-4 w-4" /> Complete Review &amp; Send to Approver
                     </button>
                   )}
                   {canApprove(step) && (
@@ -836,13 +839,13 @@ function KeyActionsList(props: {
                       type="button"
                       onClick={() => onApprove(step)}
                       disabled={stepBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                      className="case-management-action case-management-action--approve"
                     >
-                      <Stamp className="h-3.5 w-3.5" /> Approve &amp; Complete
+                      <Stamp className="h-4 w-4" /> {step.status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete'}
                     </button>
                   )}
                   {(canRequestApproval(step) || canApprove(step)) && (
-                    <button type="button" onClick={() => onReturn(step)} disabled={stepBusy || pendingKeys.length > 0} className="rounded-lg border border-amber-300 px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">Return for corrections</button>
+                    <button type="button" onClick={() => onReturn(step)} disabled={stepBusy || pendingKeys.length > 0} className="case-management-action case-management-action--return">Return for corrections</button>
                   )}
                 </div>
               )}

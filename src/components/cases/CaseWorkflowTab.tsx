@@ -634,7 +634,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                           ) : null}
                         </div>
                         {member.isCurrentAssignment === false && <div className="mt-1 text-xs font-normal text-gray-500 dark:text-gray-400">Completed work and earned fee retained.</div>}
-                        {member.isIndependentContributor && <div className="mt-1 text-xs font-normal text-blue-700 dark:text-blue-300">Delegated Key Actions: {member.performedKeyActions || 0} performed · {member.completedKeyActions || 0} approved</div>}
+                        {member.isIndependentContributor && <div className="mt-1 text-xs font-normal text-blue-700 dark:text-blue-300">Delegated Key Actions: {member.performedKeyActions || 0} performed · {member.completedKeyActions || 0} completed</div>}
                       </td>
                       <td
                         className="px-3 py-2 text-right text-gray-600 dark:text-gray-300"
@@ -1012,7 +1012,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                           : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
                   ].join(' ')}
                 >
-                  {isCompleted ? 'Completed (approved)' : s.status}
+                  {isCompleted ? s.completionBasis === 'review' && !s.approvedAt ? 'Completed (reviewed)' : 'Completed (approved)' : s.status}
                 </span>
                 {s.custom === true ? (
                   <span
