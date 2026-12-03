@@ -62,8 +62,7 @@ import { useTheme } from '../../hooks/useTheme';
 import './DashboardLayout.css';
 
 import companyLogoDark from '../../assets/logo-colin-dark-mode.png';
-import { getUnreadNotificationCount } from '../../services/notificationService';
-import { subscribeDataChanges } from '../../services/navigationRequest';
+import { NotificationCountProvider, useNotificationCount } from '../notifications/NotificationCountProvider';
 
 interface DashboardLayoutProps {
   user: User;
@@ -104,11 +103,17 @@ const getTimeGreeting = (date: Date) => {
   return 'Good evening';
 };
 
-export default function DashboardLayout({ user, onLogout, children }: DashboardLayoutProps) {
+export default function DashboardLayout(props: DashboardLayoutProps) {
+  return <NotificationCountProvider key={props.user.id}>
+    <DashboardShell {...props} />
+  </NotificationCountProvider>;
+}
+
+function DashboardShell({ user, onLogout, children }: DashboardLayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedMenu, setExpandedMenu] = useState<string | null>(null);
   const [expandedManagementMenus, setExpandedManagementMenus] = useState<string[]>([]);
-  const [notificationCount, setNotificationCount] = useState(0);
+  const { unreadCount: notificationCount, countError } = useNotificationCount();
   const [clockNow, setClockNow] = useState(() => new Date());
   const topbarRef = useRef<HTMLElement | null>(null);
   const location = useLocation();
@@ -373,34 +378,6 @@ export default function DashboardLayout({ user, onLogout, children }: DashboardL
     }
   }, [location.pathname]);
 
-  const refreshUnreadCount = async () => {
-    try {
-      const n = await getUnreadNotificationCount();
-      setNotificationCount(n);
-    } catch {
-      // do nothing (avoid breaking UI)
-    }
-  };
-
-  // Load once + poll every 30s
-  useEffect(() => {
-    const t = window.setInterval(refreshUnreadCount, 30000);
-    let refreshTimer: number | undefined;
-    const unsubscribe = subscribeDataChanges(() => {
-      window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(refreshUnreadCount, 150);
-    });
-    window.addEventListener('focus', refreshUnreadCount);
-    return () => { window.clearInterval(t); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refreshUnreadCount); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Refresh on route change (useful after marking notifications read)
-  useEffect(() => {
-    refreshUnreadCount();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname]);
-
   useEffect(() => {
     const updateTopbarHeight = () => {
       const height = topbarRef.current?.offsetHeight ?? 64;
@@ -652,10 +629,10 @@ export default function DashboardLayout({ user, onLogout, children }: DashboardL
               {isDark ? <Sun className="w-6 h-6" /> : <Moon className="w-6 h-6" />}
             </button>
 
-            <Link to="/notifications" className="app-icon-button relative p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100 transition-colors" title="Notifications">
+            <Link to="/notifications" className="app-icon-button relative p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100 transition-colors" title="Notifications" aria-label={countError ? 'Notifications, unread count unavailable' : notificationCount === null ? 'Notifications' : `Notifications, ${notificationCount} unread`}>
               <Bell className="w-6 h-6" />
-              {notificationCount > 0 && (
-                <span className="absolute top-0 right-0 w-5 h-5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center">
+              {notificationCount !== null && notificationCount > 0 && (
+                <span title={`${notificationCount} unread notifications`} className="absolute top-0 right-0 w-5 h-5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center">
                   {notificationCount > 99 ? '99+' : notificationCount}
                 </span>
               )}

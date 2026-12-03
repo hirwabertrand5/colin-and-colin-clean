@@ -5,6 +5,7 @@ import Task from '../models/taskModel';
 import IndependentTask from '../modules/independentTasks/models/independentTaskModel';
 import { isStepWorkDone } from '../models/workflowInstanceModel';
 import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
+import { notificationAudience } from './notificationQueries';
 
 const actionableTypes = ['CASE_MANAGEMENT_REVIEW_REQUESTED', 'CASE_MANAGEMENT_APPROVAL_REQUESTED',
   'CASE_MANAGEMENT_CHANGES_REQUESTED', 'TASK_APPROVAL_REQUESTED', 'TASK_ASSIGNED', 'TASK_DUE_REMINDER'];
@@ -23,9 +24,13 @@ function notificationStepKey(notification: any): string | undefined {
  */
 export async function resolveHandledNotifications(userId: string, role: string) {
   const me = new mongoose.Types.ObjectId(userId);
-  const audience = { $or: [{ audienceUserIds: me }, { audienceRoles: role }] };
-  const notifications: any[] = await Notification.find({ ...audience, isReadBy: { $ne: me },
-    $and: [{ $or: [{ type: { $in: actionableTypes } }, { resolvedAt: { $exists: true } }] }],
+  const audience = notificationAudience(userId, role);
+  const notifications: any[] = await Notification.find({ ...audience,
+    $and: [
+      // A manually read request still needs its opened flag when the work is handled.
+      { $or: [{ isReadBy: { $ne: me } }, { isOpenedBy: { $ne: me } }] },
+      { $or: [{ type: { $in: actionableTypes } }, { resolvedAt: { $ne: null } }] },
+    ],
   }).lean();
   if (!notifications.length) return;
   const caseIds = [...new Set(notifications.filter(n => n.caseId).map(n => String(n.caseId)))];

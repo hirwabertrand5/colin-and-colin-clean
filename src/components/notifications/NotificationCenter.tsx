@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { buildCaseManagementLink } from '../../utils/caseWorkspaceLinks';
-import { subscribeDataChanges } from '../../services/navigationRequest';
+import { getDataRevision, subscribeDataChanges } from '../../services/navigationRequest';
+import { useNotificationCount } from './NotificationCountProvider';
 
 import usePageTitle from '../../hooks/usePageTitle';
 import AdditionalNotificationPreferences from './AdditionalNotificationPreferences';
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 
 import {
-  listNotifications,
+  listNotificationPage,
   markAllNotificationsRead,
   markNotificationRead,
   AppNotification,
@@ -97,6 +98,12 @@ export default function NotificationCenter() {
   usePageTitle('Notification center');
   const [filter, setFilter] = useState<string>('all');
   const [items, setItems] = useState<AppNotification[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const [hasMore, setHasMore] = useState(false);
+  const loadId = useRef(0);
+  const { unreadCount, countError, refreshUnreadCount, publishUnreadCount } = useNotificationCount();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -109,17 +116,28 @@ export default function NotificationCenter() {
 
   const userId = getUserId();
 
-  const loadNotifications = async (f = filter, quiet = false) => {
+  const loadNotifications = async (f = filter, quiet = false, requestedPage = page) => {
+    const currentLoad = ++loadId.current;
+    const revision = getDataRevision();
+    const token = localStorage.getItem('token');
+    const isCurrent = () => currentLoad === loadId.current && revision === getDataRevision() &&
+      token === localStorage.getItem('token');
     try {
       if (!quiet) setLoading(true);
       setError('');
-      const data = await listNotifications(f);
-      setItems(data);
+      const data = await listNotificationPage(f, requestedPage);
+      if (!isCurrent()) return;
+      setItems(data.items);
+      setTotal(data.total);
+      setPageSize(data.pageSize);
+      setHasMore(data.hasMore);
+      setPage(data.page);
+      publishUnreadCount(data.unreadCount);
     } catch (e: any) {
+      if (!isCurrent()) return;
       setError(e?.message || 'Failed to load notifications');
-      setItems([]);
     } finally {
-      setLoading(false);
+      if (currentLoad === loadId.current) setLoading(false);
     }
   };
 
@@ -140,16 +158,17 @@ export default function NotificationCenter() {
   useEffect(() => {
     loadNotifications(filter);
     let refreshTimer: number | undefined;
-    const refresh = () => void loadNotifications(filter, true);
+    const refresh = () => void loadNotifications(filter, true, page);
     const interval = window.setInterval(refresh, 30000);
     const unsubscribe = subscribeDataChanges(() => {
+      loadId.current++;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(refresh, 150);
     });
     window.addEventListener('focus', refresh);
-    return () => { window.clearInterval(interval); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refresh); };
+    return () => { loadId.current++; window.clearInterval(interval); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refresh); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+  }, [filter, page]);
 
   useEffect(() => {
     loadPrefs();
@@ -159,8 +178,6 @@ export default function NotificationCenter() {
     if (!userId) return false;
     return Boolean(n.resolvedAt) || (n.isReadBy || []).some((id) => String(id) === String(userId));
   };
-
-  const unreadCount = useMemo(() => items.filter((n) => !isRead(n)).length, [items]);
 
   const getIconColor = (priority: string, read: boolean) => {
     if (read) return 'text-gray-400 bg-gray-100 dark:bg-gray-700 dark:text-gray-500';
@@ -232,7 +249,7 @@ export default function NotificationCenter() {
             <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-1">Notification Center</h1>
             <p className="text-gray-600 dark:text-gray-400">All platform alerts and reminders</p>
           </div>
-          {unreadCount > 0 && (
+          {unreadCount !== null && unreadCount > 0 && (
             <button onClick={handleMarkAll} className="text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
               Mark all as read
             </button>
@@ -243,7 +260,7 @@ export default function NotificationCenter() {
         <div className="flex flex-wrap gap-2">
           {[
             { id: 'all', label: 'All' },
-            { id: 'unread', label: `Unread ${unreadCount > 0 ? `(${unreadCount})` : ''}` },
+            { id: 'unread', label: unreadCount === null ? 'Unread' : `Unread (${unreadCount})` },
 
             // Tasks
             { id: 'TASK_ASSIGNED', label: 'Task Assigned' },
@@ -269,7 +286,8 @@ export default function NotificationCenter() {
           ].map((btn) => (
             <button
               key={btn.id}
-              onClick={() => setFilter(btn.id)}
+              onClick={() => { setPage(1); setFilter(btn.id); }}
+              aria-pressed={filter === btn.id}
               className={`px-3 py-1 text-sm rounded ${
                 filter === btn.id
                   ? 'bg-gray-800 dark:bg-gray-600 text-white'
@@ -284,8 +302,14 @@ export default function NotificationCenter() {
 
       {/* Error */}
       {error && (
-        <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded">
+        <div role="alert" className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded">
           {error}
+        </div>
+      )}
+      {countError && (
+        <div role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">
+          Unread count could not be refreshed.{' '}
+          <button onClick={() => void refreshUnreadCount()} className="underline">Retry unread count</button>
         </div>
       )}
 
@@ -349,6 +373,17 @@ export default function NotificationCenter() {
           </div>
         )}
       </div>
+
+      {total > 0 && (
+        <nav aria-label="Notification history pages" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400">
+          <p aria-live="polite">Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total} notifications</p>
+          <div className="flex items-center gap-3">
+            <button disabled={loading || page <= 1} onClick={() => setPage(current => current - 1)} className="rounded border border-gray-300 dark:border-gray-600 px-3 py-1 disabled:opacity-50">Previous</button>
+            <span>Page {page} of {Math.max(1, Math.ceil(total / pageSize))}</span>
+            <button disabled={loading || !hasMore} onClick={() => setPage(current => current + 1)} className="rounded border border-gray-300 dark:border-gray-600 px-3 py-1 disabled:opacity-50">Next</button>
+          </div>
+        </nav>
+      )}
 
       {/* Preferences (dynamic) */}
       <div className="mt-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6">

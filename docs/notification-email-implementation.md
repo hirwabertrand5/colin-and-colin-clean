@@ -108,6 +108,12 @@ Existing client-facing intake invitations, surveys, prospect thank-you emails an
 
 ## Validation
 
+The bell and Notification Center share one account-wide unread total for every staff role. Category filters and history pages do not change that total. The center requests 50 notifications per page and exposes older history through Previous/Next controls; the existing array API response remains available to older clients. Both count and list endpoints reconcile handled work before reading, and exclude resolved alerts from unread queries. Stale responses from earlier filters or requests cannot overwrite the current result; count failures show a retry option instead of retaining a stale badge.
+
+Automatic notification handling remains enabled: handled review requests, approvals, corrections and finished-work reminders become read/opened and leave unread automatically. Requests marked read before handling still receive their opened flag once handled. All records remain in history. This reconciliation updates only in-app notification state and leaves email delivery records untouched.
+
+From the repository root, `npm run verify:notification-counts` builds both applications and runs isolated API/database and browser regressions for all 15 staff roles. It checks the full unread total across filters/pages, histories and unread lists exceeding 200 items, recipient isolation, read actions, automatic handling, retained history, unchanged email records, late responses, error recovery and mobile pagination. All data is disposable or synthetic, and no production database or real email provider is used.
+
 `npm run verify:notifications` runs the new regression suite against a disposable MongoDB replica set. Resend requests are intercepted; only `@test.invalid` recipients are accepted, and external network requests are rejected. It never reads `.env` or a production database. The suite exercises real API handlers, persistent records, scheduler scans, worker claims and signed webhook requests.
 
 `npm run verify:independent-tasks` is the existing workflow regression suite. Backend `npm run build` performs TypeScript checking; root `npm run build` builds the production frontend. Neither package currently defines a separate lint command.

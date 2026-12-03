@@ -34,7 +34,10 @@ async function main() {
           return reply(prefs);
         }
         if (url.includes('/notifications/unread-count')) return reply({ unread: 1 });
-        if (url.includes('/notifications')) return reply([{ _id: '222222222222222222222222', type: 'CASE_MANAGEMENT_REVIEW_REQUESTED', title: 'Review requested', message: 'Synthetic work is ready for review.', severity: 'warning', createdAt: new Date().toISOString(), isReadBy: [], audienceUserIds: ['111111111111111111111111'], link: '/cases/test' }]);
+        if (url.includes('/notifications')) {
+          const items = [{ _id: '222222222222222222222222', type: 'CASE_MANAGEMENT_REVIEW_REQUESTED', title: 'Review requested', message: 'Synthetic work is ready for review.', severity: 'warning', createdAt: new Date().toISOString(), isReadBy: [], audienceUserIds: ['111111111111111111111111'], link: '/cases/test' }];
+          return reply(new URL(url).searchParams.has('page') ? { items, unreadCount: 1, total: 1, page: 1, pageSize: 50, hasMore: false } : items);
+        }
         if (url.includes('/admin/email/status')) return reply({ configuration: { configured: false, message: 'Replace the placeholder sending key.' }, enabled: false, webhookConfigured: false, queueErrors: 0, counts: [{ _id: 'failed', count: 1 }], recent: [{ _id: 'delivery-1', to: 'safe-recipient@test.invalid', subject: 'Verification notification', status: 'failed', attempts: 1, lastCode: 'EMAIL_NOT_CONFIGURED', lastError: 'Sender requires configuration.' }] });
         if (url.includes('/intake-automation/config')) return reply({});
         return reply([]);

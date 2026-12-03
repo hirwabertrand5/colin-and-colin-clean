@@ -58,6 +58,26 @@ export const listNotifications = async (filter: string = 'all'): Promise<AppNoti
   return res.json();
 };
 
+export interface NotificationPage {
+  items: AppNotification[];
+  unreadCount: number;
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+export const listNotificationPage = async (filter = 'all', page = 1): Promise<NotificationPage> => {
+  const query = new URLSearchParams({ filter, page: String(page), pageSize: '50' });
+  const res = await fetch(`${API_URL}/notifications?${query}`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+    cache: 'no-store',
+  });
+  handleAuth(res);
+  if (!res.ok) throw new Error((await res.json()).message || 'Failed to fetch notifications');
+  return res.json();
+};
+
 export const markAllNotificationsRead = async (): Promise<void> => {
   const res = await fetch(`${API_URL}/notifications/read-all`, {
     method: 'POST',
@@ -77,14 +97,17 @@ export const markNotificationRead = async (id: string): Promise<AppNotification>
   return res.json();
 };
 
-export const getUnreadNotificationCount = async (): Promise<number> => {
+export const getUnreadNotificationCount = async (signal?: AbortSignal): Promise<number> => {
   const res = await fetch(`${API_URL}/notifications/unread-count`, {
     headers: { Authorization: `Bearer ${getToken()}` },
+    cache: 'no-store',
+    signal,
   });
   handleAuth(res);
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.message || 'Failed to fetch unread count');
 
-  return Number(data?.unread || 0);
+  if (!Number.isSafeInteger(data?.unread) || data.unread < 0) throw new Error('Invalid unread notification count');
+  return data.unread;
 };

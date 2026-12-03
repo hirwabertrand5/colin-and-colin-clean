@@ -71,7 +71,8 @@
       "scripts": {
             "dev": "vite",
             "build": "vite build --configLoader runner",
-            "verify:sign-in": "npm run build && npm --prefix colin-backend run build && node scripts/verify-sign-in.cjs"
+            "verify:sign-in": "npm run build && npm --prefix colin-backend run build && node scripts/verify-sign-in.cjs",
+            "verify:notification-counts": "npm --prefix colin-backend run verify:notification-counts && npm run build && node scripts/verify-notification-counts-ui.cjs"
       },
       "description": "This is a code bundle for Legal Operations Management Wireframe. The original project is available at https://www.figma.com/design/41k0cFQWd1Rz5FGSO3aifY/Legal-Operations-Management-Wireframe.",
       "main": "index.js",

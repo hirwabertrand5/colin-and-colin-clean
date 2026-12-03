@@ -7,6 +7,7 @@
     "verify:profitability": "npm run build && node dist/scripts/verifyProfitabilityPeriods.js",
     "verify:response-performance": "tsx src/scripts/verifyResponsePerformance.ts",
     "verify:notifications": "tsx src/scripts/verifyNotifications.ts",
+    "verify:notification-counts": "npm run build && node dist/scripts/verifyNotificationCounts.js",
     "verify:reviewed-completion": "npm run build && node dist/scripts/verifyReviewedCompletion.js",
     "verify:reminder-groups": "npm run build && node dist/scripts/verifyNotifications.js --focus-grouping",
     "verify:tpa": "npm run build && node dist/scripts/verifyTpaRates.js && node dist/scripts/verifyTpaIntegration.js",
