@@ -12,6 +12,7 @@ import { notifyMatterParticipants } from '../services/activityNotificationServic
 
 import WorkflowTemplate from '../models/workflowTemplateModel';
 import WorkflowInstance from '../models/workflowInstanceModel';
+import { withWorkflowPendingCounts } from '../services/workflowPendingService';
 import AuditLog from '../models/auditLogModel';
 import CaseDocument from '../models/documentModel';
 import CaseEvent from '../models/eventModel';
@@ -401,7 +402,7 @@ export const getAllCases = async (req: AuthRequest, res: Response) => {
 
     if (isAdminCaseRole(role)) {
       const cases = await Case.find({}, CASE_LIST_PROJECTION).sort({ updatedAt: -1 }).lean();
-      return res.json(cases);
+      return res.json(await withWorkflowPendingCounts(cases));
     }
 
     const me = (req.user?.name || '').trim();
@@ -452,7 +453,7 @@ export const getAllCases = async (req: AuthRequest, res: Response) => {
 
     const map = new Map<string, any>();
     [...assignedCases, ...(isIntern ? [] : taskCases), ...yellowCases].forEach((c: any) => map.set(String(c._id), c));
-    return res.json(Array.from(map.values()));
+    return res.json(await withWorkflowPendingCounts(Array.from(map.values())));
   } catch {
     return res.status(500).json({ message: 'Failed to fetch cases.' });
   }

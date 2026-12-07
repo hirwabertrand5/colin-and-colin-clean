@@ -1,7 +1,6 @@
 import ContributionBadge from '../ui/ContributionBadge';
 import './CaseManagementTab.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { OptimisticMutationQueue } from '../../utils/optimisticMutationQueue';
 import { toast } from 'sonner';
 import { ArrowRight, Award, CheckCircle2, ClipboardCheck, FileText, Paperclip, Send, Stamp, Trash2, Upload, UserCheck } from 'lucide-react';
 import {
@@ -69,16 +68,8 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   const workflowChanged = useRef(onWorkflowChanged);
   workflowChanged.current = onWorkflowChanged;
   const loadRequest = useRef(0);
-  const mutationQueue = useRef<OptimisticMutationQueue<CaseManagementState> | null>(null);
-  const createMutationQueue = () => new OptimisticMutationQueue<CaseManagementState>({
-    change: (next, keys) => { setState(next); setPendingKeys(keys); },
-    settled: next => {
-      setQualityDraft(next.qualityScore == null ? '' : String(next.qualityScore));
-      void workflowChanged.current?.();
-    },
-    failed: message => setErr(message),
-  });
-  if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
+  const pendingActions = useRef(new Set<string>());
+  const viewGeneration = useRef(0);
   const [returnStepKey, setReturnStepKey] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const [qualityDraft, setQualityDraft] = useState('');
@@ -147,7 +138,6 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     try {
       const data = await getCaseManagement(caseId);
       if (request !== loadRequest.current) return;
-      mutationQueue.current?.reset(data);
       setState(data);
       setQualityDraft(data.qualityScore == null ? '' : String(data.qualityScore));
     } catch (e: any) {
@@ -158,19 +148,28 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   };
 
   useEffect(() => {
-    if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
+    viewGeneration.current++;
+    pendingActions.current = new Set();
+    setPendingKeys([]);
     void load();
     void reloadDocuments();
     return () => {
       loadRequest.current++;
-      mutationQueue.current?.detach({
-        settled: () => { if (location.pathname === `/cases/${caseId}`) void workflowChanged.current?.(); },
-        failed: message => toast.error(message),
-      });
-      mutationQueue.current = null;
+      viewGeneration.current++;
     };
     // eslint-disable-next-line
   }, [caseId]);
+
+  useEffect(() => {
+    if (!pendingKeys.length) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [pendingKeys.length]);
+
+  useEffect(() => {
+    setQualityDraft(state?.qualityScore == null ? '' : String(state.qualityScore));
+  }, [state?.qualityScore]);
 
   const myRole = state?.myRole || 'none';
   const isMember = myRole === 'initiator' || myRole === 'reviewer' || myRole === 'approver' || myRole === 'admin';
@@ -197,38 +196,48 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     (step.status === 'Awaiting Approval' || (step.status === 'Completed' && step.completionBasis === 'review'));
 
   const refresh = (next: CaseManagementState) => {
-    mutationQueue.current?.reset(next);
     setState(next);
     setQualityDraft(next.qualityScore == null ? '' : String(next.qualityScore));
     void onWorkflowChanged?.();
   };
 
-  const runStepAction = (step: CaseManagementStep, action: string,
-    status: CaseManagementStep['status'], save: () => Promise<CaseManagementState>, failure: string) => {
+  const runStepAction = async (step: CaseManagementStep, action: string,
+    save: () => Promise<CaseManagementState>, failure: string) => {
     if (!state || qualitySaving || busy) return;
+    const actions = pendingActions.current;
+    if ([...actions].some(key => key.endsWith(`:${step.stepKey}`))) return;
+    const key = `${action}:${step.stepKey}`;
+    const generation = viewGeneration.current;
+    actions.add(key);
+    setPendingKeys([...actions]);
     setErr('');
-    const at = new Date().toISOString();
-    mutationQueue.current?.enqueue({
-      key: `${action}:${step.stepKey}`,
-      apply: current => ({ ...current, steps: current.steps.map(item => item.stepKey === step.stepKey
-        ? { ...item, status, ...(action === 'review' ? { submittedAt: at } : action === 'approval' ? { reviewedAt: at, ...(status === 'Completed' ? { completedAt: at, completionBasis: 'review' as const } : {}) } : { approvedAt: at, completedAt: item.completedAt || at }) }
-        : item) }),
-      save: async () => {
-        try { return await save(); }
-        catch (error: any) { throw new Error(error.message || failure); }
-      },
-    });
+    try {
+      // Send every accepted click now. Display saved state only after acknowledgement.
+      const next = await save();
+      if (generation !== viewGeneration.current) return;
+      setState(current => !current || (next.workflowVersion ?? 0) >= (current.workflowVersion ?? 0) ? next : current);
+    } catch (error: any) {
+      const message = `${step.title}: ${error.message || failure}`;
+      if (generation === viewGeneration.current) setErr(message);
+      else toast.error(message);
+    } finally {
+      actions.delete(key);
+      if (generation === viewGeneration.current) {
+        setPendingKeys([...actions]);
+        if (!actions.size) void workflowChanged.current?.();
+      }
+    }
   };
 
   const doRequestReview = (step: CaseManagementStep) => canRequestReview(step)
-    ? runStepAction(step, 'review', 'Awaiting Review', () => requestReview(caseId, step.stepKey), 'Failed to request review.') : undefined;
+    ? runStepAction(step, 'review', () => requestReview(caseId, step.stepKey), 'Failed to request review.') : undefined;
   const doRequestApproval = (step: CaseManagementStep) => canRequestApproval(step)
-    ? runStepAction(step, 'approval', state?.qualityScore != null ? 'Completed' : 'Awaiting Approval', () => requestApproval(caseId, step.stepKey), 'Failed to request approval.') : undefined;
+    ? runStepAction(step, 'approval', () => requestApproval(caseId, step.stepKey), 'Failed to request approval.') : undefined;
   const doApprove = (step: CaseManagementStep) => canApprove(step)
-    ? runStepAction(step, 'approve', 'Completed', () => approveKeyAction(caseId, step.stepKey), 'Failed to approve key action.') : undefined;
+    ? runStepAction(step, 'approve', () => approveKeyAction(caseId, step.stepKey), 'Failed to approve key action.') : undefined;
 
   const doSaveQualityScore = async () => {
-    if (mutationQueue.current?.size || busy || qualitySaving) return;
+    if (pendingActions.current.size || busy || qualitySaving) return;
     const score = qualityDraft.trim() === '' ? NaN : Number(qualityDraft);
     if (!Number.isFinite(score) || score < 0 || score > 100) {
       setErr('Quality Score must be a number between 0 and 100.');
@@ -246,7 +255,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   };
   const doReturn = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!returnStepKey || !returnReason.trim() || mutationQueue.current?.size || busy || qualitySaving) return;
+    if (!returnStepKey || !returnReason.trim() || pendingActions.current.size || busy || qualitySaving) return;
     setBusy(`return:${returnStepKey}`);
     setErr('');
     try {
@@ -710,7 +719,8 @@ function KeyActionsList(props: {
               </header>
               <div className="space-y-3 p-4">
         {stageGroup.steps.map((step, actionIndex) => {
-          const stepBusy = Boolean(busy) || pendingKeys.some(key => key.endsWith(`:${step.stepKey}`));
+          const stepSaving = pendingKeys.some(key => key.endsWith(`:${step.stepKey}`));
+          const stepBusy = Boolean(busy) || stepSaving;
           const chipClass = STATUS_CHIP[step.status] || STATUS_CHIP['Not Started'];
           const isFocused = focusStepKey && step.stepKey === focusStepKey;
           return (
@@ -821,7 +831,7 @@ function KeyActionsList(props: {
                       title="Send the completed work to the Reviewer"
                       className="case-management-action case-management-action--review"
                     >
-                      <Send className="h-3.5 w-3.5" /> Send to Reviewer
+                      <Send className="h-3.5 w-3.5" /> {stepSaving ? 'Saving…' : 'Send to Reviewer'}
                     </button>
                   )}
                   {canRequestApproval(step) && (
@@ -831,7 +841,7 @@ function KeyActionsList(props: {
                       disabled={stepBusy}
                       className="case-management-action case-management-action--forward"
                     >
-                      <ClipboardCheck className="h-4 w-4" /> Complete Review &amp; Send to Approver
+                      <ClipboardCheck className="h-4 w-4" /> {stepSaving ? 'Saving…' : 'Complete Review & Send to Approver'}
                     </button>
                   )}
                   {canApprove(step) && (
@@ -841,7 +851,7 @@ function KeyActionsList(props: {
                       disabled={stepBusy}
                       className="case-management-action case-management-action--approve"
                     >
-                      <Stamp className="h-4 w-4" /> {step.status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete'}
+                      <Stamp className="h-4 w-4" /> {stepSaving ? 'Saving…' : step.status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete'}
                     </button>
                   )}
                   {(canRequestApproval(step) || canApprove(step)) && (

@@ -187,6 +187,7 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
     caseNo: String(caseDoc?.caseNo || ''),
     parties: String(caseDoc?.parties || ''),
     workflowStatus: String(inst?.status || 'Active'),
+    workflowVersion: Number(inst?.__v || 0),
     currentStepKey: inst?.currentStepKey,
     members,
     myRole,
@@ -278,6 +279,7 @@ export const requestReview = async (req: AuthRequest, res: Response) => {
 
     const step: any = (ctx.inst.steps || []).find((s: any) => s.stepKey === stepKey);
     if (!step) return res.status(404).json({ message: 'Key Action not found.' });
+    if (step.status === 'Awaiting Review') return res.json(await buildCaseManagementState({ ...ctx, req }));
     if (String(step.status || '').toLowerCase() === 'completed') {
       return res.status(400).json({ message: 'This Key Action is already completed.' });
     }
@@ -349,6 +351,9 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
 
     const step: any = (ctx.inst.steps || []).find((s: any) => s.stepKey === stepKey);
     if (!step) return res.status(404).json({ message: 'Key Action not found.' });
+    if (step.reviewedAt && (step.status === 'Awaiting Approval' || step.status === 'Completed')) {
+      return res.json(await buildCaseManagementState({ ...ctx, req }));
+    }
     if (String(step.status || '').toLowerCase() === 'completed') {
       return res.status(400).json({ message: 'This Key Action is already completed.' });
     }
