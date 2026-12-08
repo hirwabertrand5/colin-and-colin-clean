@@ -22,9 +22,9 @@ const summary = () => ({ user: { name: 'Fixture User' }, currency: 'RWF', tpaPer
 
 async function main() {
   let workflow = freshWorkflow(), fail = false, writes = [], workflowReads = 0, customNumber = 0;
-  let managementRole = 'initiator', managementWrites = [], managementInFlight = 0;
+  let managementRole = 'initiator', managementWrites = [];
   const managementState = () => ({ caseId: matter._id, caseNo: matter.caseNo, parties: matter.parties,
-    workflowStatus: workflow.status, workflowVersion: workflow.__v || 0, members: [], myRole: managementRole, canEnterQualityScore: false,
+    workflowStatus: workflow.status, members: [], myRole: managementRole, canEnterQualityScore: false,
     qualityScore: null, steps: workflow.steps, earnedFees: { currency: 'RWF', team: [], keyActions: [], stages: [], totals: {} } });
   const requests = [], errors = [], timings = [], auxiliarySent = new Map();
   const app = express(); app.use(express.json()); app.use(express.urlencoded({ extended: false }));
@@ -69,28 +69,15 @@ async function main() {
     }
     res.json(workflow);
   });
-  app.get('/api/case-management/cases/ui-case', async (_req, res) => {
-    // Match the real backend's read barrier while accepted writes finish.
-    while (managementInFlight) await new Promise(resolve => setTimeout(resolve, 10));
-    res.json(managementState());
-  });
+  app.get('/api/case-management/cases/ui-case', (_req, res) => res.json(managementState()));
   app.post('/api/case-management/cases/ui-case/:action', async (req, res) => {
-    managementWrites.push({ action: req.params.action, stepKey: req.body.stepKey, receivedAt: Date.now() });
-    managementInFlight++;
+    managementWrites.push({ action: req.params.action, stepKey: req.body.stepKey });
     await new Promise(done => setTimeout(done, 1200));
-    if (fail === true || fail === req.body.stepKey) { managementInFlight--; return res.status(403).json({ message: 'Synthetic review refusal' }); }
+    if (fail) return res.status(403).json({ message: 'Synthetic review refusal' });
     const target = workflow.steps.find(item => item.stepKey === req.body.stepKey);
-    target.status = req.params.action === 'request-review' ? 'Awaiting Review' : req.params.action === 'approve' ? 'Completed' : 'Awaiting Approval';
-    if (req.params.action === 'approve') target.approvedAt = new Date().toISOString();
-    workflow.__v = (workflow.__v || 0) + 1;
-    managementInFlight--;
+    target.status = req.params.action === 'request-review' ? 'Awaiting Review' : 'Awaiting Approval';
     res.json(managementState());
   });
-  const queuedMatter = (caseNo, review, approval) => ({ ...matter, _id: caseNo, caseNo, workflowPending: { review, approval } });
-  app.get('/api/cases', (_req, res) => res.json([
-    queuedMatter('PENDING-REVIEW', 3, 0), queuedMatter('PENDING-APPROVAL', 0, 4),
-    queuedMatter('PENDING-BOTH', 1, 1), queuedMatter('NO-PENDING', 0, 0),
-  ]));
   app.use('/api', (req, res) => res.json(req.path.includes('unread') ? { count: 0 } : []));
   app.use(express.static(path.resolve(__dirname, '../build')));
   app.use((_req, res) => res.sendFile(path.resolve(__dirname, '../build/index.html')));
@@ -228,14 +215,12 @@ async function main() {
       managementRole = role; managementWrites = [];
       const page = await openWorkflow(false);
       await page.getByRole('button', { name: 'Case Management', exact: true }).click();
-      await page.getByRole('button', { name: role === 'initiator' ? 'Send to Reviewer' : role === 'approver' ? status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete' : 'Complete Review & Send to Approver', exact: true }).first().waitFor();
+      await page.getByRole('button', { name: role === 'initiator' ? 'Send to Reviewer' : role === 'approver' ? 'Approve / Sign Off' : 'Complete Review & Send to Approver', exact: true }).first().waitFor();
       return page;
     }
-    for (const role of ['initiator', 'reviewer', 'approver']) {
-      const initialStatus = role === 'initiator' ? 'Done' : role === 'approver' ? 'Awaiting Approval' : 'Awaiting Review';
-      const savedStatus = role === 'initiator' ? 'Awaiting Review' : role === 'approver' ? 'Completed' : 'Awaiting Approval';
-      const management = await openManagement(initialStatus, role);
-      const label = role === 'initiator' ? 'Send to Reviewer' : role === 'approver' ? 'Approve & Complete' : 'Complete Review & Send to Approver';
+    for (const role of ['initiator', 'reviewer']) {
+      const management = await openManagement(role === 'initiator' ? 'Done' : 'Awaiting Review', role);
+      const label = role === 'initiator' ? 'Send to Reviewer' : 'Complete Review & Send to Approver';
       for (const theme of ['light', 'dark']) {
         await management.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
         const colors = await management.getByRole('button', { name: label, exact: true }).first().evaluate(button => ({ background: getComputedStyle(button).backgroundColor, color: getComputedStyle(button).color }));
@@ -250,17 +235,10 @@ async function main() {
           { label, count: 2 - index }, { timeout: 800 });
         timings.push({ action: `${label} ${index + 1}`, ms: Date.now() - started });
       }
-      await waitUntil(() => managementWrites.length === 2);
-      assert(managementWrites[1].receivedAt - managementWrites[0].receivedAt < 1000, 'Both clicks must reach the backend without waiting for an earlier response');
-      assert(workflow.steps.slice(0, 2).every(item => item.status === initialStatus), 'Saving feedback must not claim an unconfirmed lifecycle transition');
-      management.on('dialog', dialog => dialog.accept());
-      await management.reload();
-      await waitUntil(() => workflow.steps.slice(0, 2).every(item => item.status === savedStatus));
+      await management.getByRole('button', { name: 'Overview', exact: true }).click();
+      await waitUntil(() => workflow.steps.slice(0, 2).every(item => item.status === (role === 'initiator' ? 'Awaiting Review' : 'Awaiting Approval')));
       assert.deepEqual(managementWrites.map(item => item.stepKey), ['action_1', 'action_2']);
-      assert(workflow.steps.slice(0, 2).every(item => item.status === savedStatus));
-      await management.getByRole('button', { name: 'Case Management', exact: true }).click();
-      await management.waitForFunction(label => [...document.querySelectorAll('button')].filter(button => button.textContent.trim() === label).length === 1, label);
-      assert.equal(await management.getByRole('button', { name: label, exact: true }).count(), 1, 'Refresh must retain both acknowledged changes');
+      assert(workflow.steps.slice(0, 2).every(item => item.status === (role === 'initiator' ? 'Awaiting Review' : 'Awaiting Approval')));
       await management.close();
     }
     const signoff = await openManagement('Completed', 'approver');
@@ -272,45 +250,17 @@ async function main() {
       }
     }
     await signoff.close();
-    const refused = await openManagement('Done', 'initiator'); fail = 'action_1';
+    const refused = await openManagement('Done', 'initiator'); fail = true;
     await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
     await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).first().click();
     await refused.getByText(/Synthetic review refusal/).waitFor();
-    await waitUntil(() => workflow.steps[1].status === 'Awaiting Review');
-    await refused.waitForFunction(() => [...document.querySelectorAll('button')].filter(button => button.textContent.trim() === 'Send to Reviewer').length === 2);
-    assert.equal(managementWrites.length, 2, 'A failed action must not cancel another independently submitted action');
-    assert.equal(workflow.steps[0].status, 'Done', 'Refused work remains available to retry');
+    assert.equal(managementWrites.length, 1, 'A refusal cancels subsequent queued submissions');
+    assert.equal(await refused.getByRole('button', { name: 'Send to Reviewer', exact: true }).count(), 3, 'Refused submissions restore the saved state');
     await refused.close();
-
-    const list = await context.newPage(); list.on('pageerror', error => errors.push(error.message));
-    await list.addInitScript(redirectFetch);
-    await list.addInitScript(actor => { localStorage.setItem('user', JSON.stringify(actor)); localStorage.setItem('token', 'fixture:associate'); }, user('associate'));
-    await list.goto(`${origin}/matters`);
-    const pending = list.getByLabel('Filter by pending work');
-    await pending.waitFor();
-    await list.getByText('NO-PENDING', { exact: true }).waitFor();
-    const caseNumbers = () => list.locator('tbody tr td:nth-child(2)').allTextContents();
-    await pending.selectOption('review');
-    assert.deepEqual((await caseNumbers()).sort(), ['PENDING-BOTH', 'PENDING-REVIEW']);
-    await pending.selectOption('approval');
-    assert.deepEqual((await caseNumbers()).sort(), ['PENDING-APPROVAL', 'PENDING-BOTH']);
-    await pending.selectOption('either');
-    assert.equal((await caseNumbers()).length, 3);
-    await list.getByPlaceholder('Search by case number, client name, or assigned user...').fill('BOTH');
-    await list.waitForFunction(() => document.querySelectorAll('tbody tr').length === 1);
-    assert.deepEqual(await caseNumbers(), ['PENDING-BOTH']);
-    await list.getByPlaceholder('Search by case number, client name, or assigned user...').fill('');
-    await pending.selectOption('all');
-    await list.getByLabel('Sort matters').selectOption('pendingApproval');
-    assert.equal((await caseNumbers())[0], 'PENDING-APPROVAL');
-    await list.getByLabel('Sort matters').selectOption('pendingReview');
-    assert.equal((await caseNumbers())[0], 'PENDING-REVIEW');
-    await list.close();
-    console.log('PASS: Active matters pending-review/approval filters, queue-count sorts and search work together.');
     assert.deepEqual(errors, [], 'No dashboard or workflow runtime errors');
     console.table(timings);
     assert(timings.filter(item => !item.action.startsWith('dashboard')).every(item => item.ms < 1000), 'Workflow feedback must remain under a second even when actual saves are deliberately delayed');
-    console.log('PASS: Workflow edits remain responsive; management requests reach the backend immediately, survive refresh, confirm saved state and isolate failures.');
+    console.log('PASS: immediate ticks/next-action unlock, ordered durable saves, add/delete/amend feedback, no workflow reload, failure rollback and dependent cancellation');
   } finally {
     if (browser) await browser.close();
     await new Promise(done => server.close(done));

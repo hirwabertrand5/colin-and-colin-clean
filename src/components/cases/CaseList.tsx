@@ -1,5 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { subscribeDataChanges } from '../../services/navigationRequest';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Briefcase, ArrowUpDown, ShieldQuestion, Loader2 } from 'lucide-react';
 import { UserRole } from '../../App';
@@ -39,7 +38,7 @@ const isAdminLike = (role: UserRole) =>
   role === 'originating_attorney' ||
   role === 'executive_assistant';
 
-type SortKey = 'nextDeadline' | 'createdAt' | 'caseNo' | 'parties' | 'assignedTo' | 'workflow' | 'currentStep' | 'pendingReview' | 'pendingApproval';
+type SortKey = 'nextDeadline' | 'createdAt' | 'caseNo' | 'parties' | 'assignedTo' | 'workflow' | 'currentStep';
 type SortDir = 'asc' | 'desc';
 
 export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
@@ -53,8 +52,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('nextDeadline');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
-  const [pendingFilter, setPendingFilter] = useState('all');
-  const loadId = useRef(0);
   const COLUMN_SORT_KEYS: Record<string, SortKey> = {
     caseNo: 'caseNo',
     parties: 'parties',
@@ -102,33 +99,21 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
   const deferredSearchTerm = useDeferredValue(searchTerm);
 
   useEffect(() => {
-    void loadCases();
-    let timer: number | undefined;
-    const refresh = () => { void loadCases(true); };
-    const unsubscribe = subscribeDataChanges(() => {
-      loadId.current++;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(refresh, 150);
-    });
-    const interval = window.setInterval(refresh, 30000);
-    window.addEventListener('focus', refresh);
-    return () => { loadId.current++; unsubscribe(); window.clearTimeout(timer); window.clearInterval(interval); window.removeEventListener('focus', refresh); };
+    loadCases();
     // eslint-disable-next-line
-  }, [mode]);
+  }, []);
 
-  const loadCases = async (quiet = false) => {
-    const request = ++loadId.current;
-    if (!quiet) setLoading(true);
+  const loadCases = async () => {
+    setLoading(true);
     setError('');
     try {
       const data = await getAllCases();
-      if (request !== loadId.current) return;
       const active = (data || []).filter(isTemporaryClosedMode ? isTemporarilyClosedMatter : isActiveMatter);
       setCases(active);
     } catch (err: any) {
-      if (request === loadId.current) setError(err.message || 'Failed to load cases');
+      setError(err.message || 'Failed to load cases');
     } finally {
-      if (request === loadId.current) setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -268,11 +253,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
     const q = deferredSearchTerm.trim().toLowerCase();
 
     let list = indexedCases;
-    if (!isTemporaryClosedMode && pendingFilter !== 'all') {
-      list = list.filter(({ c }) => pendingFilter === 'review' ? (c.workflowPending?.review || 0) > 0
-        : pendingFilter === 'approval' ? (c.workflowPending?.approval || 0) > 0
-        : (c.workflowPending?.review || 0) + (c.workflowPending?.approval || 0) > 0);
-    }
     if (q) {
       list = list.filter((x) => x.searchable.includes(q));
     }
@@ -282,12 +262,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
       let cmp = 0;
 
       switch (sortKey) {
-        case 'pendingReview':
-          cmp = (a.c.workflowPending?.review || 0) - (b.c.workflowPending?.review || 0);
-          break;
-        case 'pendingApproval':
-          cmp = (a.c.workflowPending?.approval || 0) - (b.c.workflowPending?.approval || 0);
-          break;
         case 'createdAt':
           cmp = a.createdAtMs - b.createdAtMs;
           break;
@@ -321,7 +295,7 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
     });
 
     return sorted.map((x) => x.c);
-  }, [collator, deferredSearchTerm, indexedCases, sortDir, sortKey, pendingFilter, isTemporaryClosedMode]);
+  }, [collator, deferredSearchTerm, indexedCases, sortDir, sortKey]);
 
   const totalPages = Math.max(1, Math.ceil(filteredSortedCases.length / CASES_PER_PAGE));
   const paginatedCases = filteredSortedCases.slice(
@@ -331,7 +305,7 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, sortKey, sortDir, pendingFilter]);
+  }, [searchTerm, sortKey, sortDir]);
 
   useEffect(() => {
     setCurrentPage((prev) => Math.min(prev, totalPages));
@@ -388,23 +362,13 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
             />
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {!isTemporaryClosedMode && (
-              <select aria-label="Filter by pending work" value={pendingFilter} onChange={event => setPendingFilter(event.target.value)} className="px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-gray-400 focus:outline-none">
-                <option value="all">All active matters</option>
-                <option value="review">Review pending</option>
-                <option value="approval">Approval pending</option>
-                <option value="either">Review or approval pending</option>
-              </select>
-            )}
+          <div className="flex gap-2">
             <select
-              aria-label="Sort matters"
               value={sortKey}
               onChange={(e) => {
                 const nextKey = e.target.value as SortKey;
                 setSortKey(nextKey);
                 if (nextKey === 'nextDeadline') setSortDir('asc');
-                if (nextKey === 'pendingReview' || nextKey === 'pendingApproval') setSortDir('desc');
               }}
               className="px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-gray-400 focus:outline-none"
             >
@@ -415,8 +379,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
               <option value="caseNo">Sort: Case No.</option>
               <option value="parties">Sort: Client / Parties</option>
               <option value="assignedTo">Sort: Assigned User</option>
-              {!isTemporaryClosedMode && <option value="pendingReview">Sort: Pending Reviews</option>}
-              {!isTemporaryClosedMode && <option value="pendingApproval">Sort: Pending Approvals</option>}
             </select>
 
             <button
@@ -439,8 +401,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
                   { label: 'Parties', value: (c: CaseData) => c.parties || '' },
                   { label: 'Workflow', value: (c: CaseData) => c.workflow || c.matterType || c.caseType || '' },
                   { label: 'Current Step', value: (c: CaseData) => (c.workflowProgress && (c.workflowProgress as any).status === 'Completed' ? 'Completed' : (c.workflowProgress as any)?.currentStepTitle || '') },
-                  { label: 'Pending Reviews', value: (c: CaseData) => c.workflowPending?.review || 0 },
-                  { label: 'Pending Approvals', value: (c: CaseData) => c.workflowPending?.approval || 0 },
                   { label: 'Assigned To', value: (c: CaseData) => formatCaseAssignedTo(c) },
                   { label: 'Date Created', value: (c: CaseData) => c.createdAt || '' },
                   { label: 'Next Deadline', value: (c: CaseData) => ((c.workflowProgress as any)?.currentStepDueAt || (c.workflowProgress as any)?.nextDueAt || '') },
@@ -507,8 +467,6 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
                     {item.workflowProgress?.status === 'Completed'
                       ? 'Completed'
                       : item.workflowProgress?.currentStepTitle || '—'}
-                    {!isTemporaryClosedMode && (item.workflowPending?.review || 0) > 0 && <div className="mt-1 text-xs font-medium text-amber-700">Review pending: {item.workflowPending?.review}</div>}
-                    {!isTemporaryClosedMode && (item.workflowPending?.approval || 0) > 0 && <div className="mt-1 text-xs font-medium text-violet-700">Approval pending: {item.workflowPending?.approval}</div>}
                   </td>
 
                   <td className="px-6 py-5 text-sm text-gray-600">{formatCaseAssignedTo(item)}</td>

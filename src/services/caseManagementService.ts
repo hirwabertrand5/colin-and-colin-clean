@@ -48,7 +48,6 @@ export type CaseManagementState = {
   caseNo: string;
   parties: string;
   workflowStatus: string;
-  workflowVersion: number;
   currentStepKey?: string;
   members: CaseManagementMember[];
   myRole: 'initiator' | 'reviewer' | 'approver' | 'admin' | 'none';
@@ -74,7 +73,6 @@ const parse = async (res: Response) => {
 export const getCaseManagement = async (caseId: string): Promise<CaseManagementState> => {
   const res = await fetch(`${API_URL}/case-management/cases/${caseId}`, {
     headers: { Authorization: `Bearer ${getToken()}` },
-    cache: 'no-store',
   });
   return parse(res);
 };
@@ -82,7 +80,6 @@ export const getCaseManagement = async (caseId: string): Promise<CaseManagementS
 export const requestReview = async (caseId: string, stepKey: string): Promise<CaseManagementState> => {
   const res = await fetch(`${API_URL}/case-management/cases/${caseId}/request-review`, {
     method: 'POST',
-    keepalive: true,
     headers: jsonHeaders(),
     body: JSON.stringify({ stepKey }),
   });
@@ -92,7 +89,6 @@ export const requestReview = async (caseId: string, stepKey: string): Promise<Ca
 export const requestApproval = async (caseId: string, stepKey: string): Promise<CaseManagementState> => {
   const res = await fetch(`${API_URL}/case-management/cases/${caseId}/request-approval`, {
     method: 'POST',
-    keepalive: true,
     headers: jsonHeaders(),
     body: JSON.stringify({ stepKey }),
   });
@@ -102,7 +98,6 @@ export const requestApproval = async (caseId: string, stepKey: string): Promise<
 export const approveKeyAction = async (caseId: string, stepKey: string): Promise<CaseManagementState> => {
   const res = await fetch(`${API_URL}/case-management/cases/${caseId}/approve`, {
     method: 'POST',
-    keepalive: true,
     headers: jsonHeaders(),
     body: JSON.stringify({ stepKey }),
   });

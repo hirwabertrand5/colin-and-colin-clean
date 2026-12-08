@@ -1,6 +1,5 @@
 import express from 'express';
 import { authenticate, authorize } from '../middleware/authMiddleware';
-import { withCaseWorkflowLock as locked } from '../middleware/caseWorkflowLock';
 import {
   listActiveTemplates,
   listAllTemplates,
@@ -51,26 +50,26 @@ router.put('/templates/:templateId', authenticate, authorize(ADMIN_ROLES), updat
 router.delete('/templates/:templateId', authenticate, authorize(ADMIN_ROLES), deleteTemplate);
 
 // Instances
-router.get('/cases/:caseId', authenticate, locked(getWorkflowForCase));
-router.get('/cases/:caseId/earned-fees', authenticate, locked(getCaseEarnedFees));
-router.post('/cases/:caseId/init', authenticate, authorize(ADMIN_ROLES), locked(initWorkflowForCase));
+router.get('/cases/:caseId', authenticate, getWorkflowForCase);
+router.get('/cases/:caseId/earned-fees', authenticate, getCaseEarnedFees);
+router.post('/cases/:caseId/init', authenticate, authorize(ADMIN_ROLES), initWorkflowForCase);
 
 // Add a case-specific Key Action to a workflow instance. Opened up to the
 // matter's assigned members (Initiator/Reviewer/Signer) as well as admins — the
 // controller enforces `canManageWorkflowStepsOfCase` per case, matching the
 // complete/reopen/amend endpoints below.
-router.post('/cases/:caseId/steps', authenticate, locked(addStep));
+router.post('/cases/:caseId/steps', authenticate, addStep);
 
 // Add a key action to a specific step (admin only)
-router.post('/cases/:caseId/steps/:stepKey/actions', authenticate, authorize(ADMIN_ROLES), locked(addStepAction));
+router.post('/cases/:caseId/steps/:stepKey/actions', authenticate, authorize(ADMIN_ROLES), addStepAction);
 
 // Update / delete a case-specific Key Action (per-case permission, see addStep)
-router.put('/cases/:caseId/steps/:stepKey', authenticate, locked(updateStep));
-router.delete('/cases/:caseId/steps/:stepKey', authenticate, locked(deleteStep));
+router.put('/cases/:caseId/steps/:stepKey', authenticate, updateStep);
+router.delete('/cases/:caseId/steps/:stepKey', authenticate, deleteStep);
 
 // Update / delete a key action
-router.put('/cases/:caseId/steps/:stepKey/actions/:index', authenticate, authorize(ADMIN_ROLES), locked(updateStepAction));
-router.delete('/cases/:caseId/steps/:stepKey/actions/:index', authenticate, authorize(ADMIN_ROLES), locked(deleteStepAction));
+router.put('/cases/:caseId/steps/:stepKey/actions/:index', authenticate, authorize(ADMIN_ROLES), updateStepAction);
+router.delete('/cases/:caseId/steps/:stepKey/actions/:index', authenticate, authorize(ADMIN_ROLES), deleteStepAction);
 
 // Audit and fix mismatches between workflow instances and case records (admin only)
 router.get('/audit/mismatches', authenticate, authorize(ADMIN_ROLES), auditCaseWorkflowMismatches);
@@ -80,7 +79,7 @@ router.post('/audit/fix', authenticate, authorize(ADMIN_ROLES), fixCaseWorkflowM
 router.post(
   '/cases/:caseId/steps/:stepKey/outputs/:outputKey/attach',
   authenticate,
-  locked(attachOutputDocument)
+  attachOutputDocument
 );
 
 // Key Action completion / reopening and deadline amendments.
@@ -90,35 +89,35 @@ router.post(
 router.post(
   '/cases/:caseId/steps/:stepKey/complete',
   authenticate,
-  locked(completeStep)
+  completeStep
 );
 
 // Reopen a completed Key Action
 router.post(
   '/cases/:caseId/steps/:stepKey/reopen',
   authenticate,
-  locked(reopenStep)
+  reopenStep
 );
 
 // Deadline amendment
 router.post(
   '/cases/:caseId/steps/:stepKey/extend-deadline',
   authenticate,
-  locked(extendStepDeadline)
+  extendStepDeadline
 );
 
 // Revoke one deadline amendment record (history-aware, never destructive)
 router.post(
   '/cases/:caseId/steps/:stepKey/amendments/:index/revoke',
   authenticate,
-  locked(revokeStepDeadlineAmendment)
+  revokeStepDeadlineAmendment
 );
 
 // Key actions (admin only)
 router.patch(
   '/cases/:caseId/steps/:stepKey/actions/:index/toggle',
   authenticate,
-  locked(toggleStepAction)
+  toggleStepAction
 );
 
 export default router;
