@@ -105,6 +105,7 @@ export interface CaseData {
   workflowTemplateId?: string;
   workflowInstanceId?: string;
   workflowStartDate?: string;
+  workflowPending?: { review: number; approval: number };
   workflowProgress?: {
     status?: 'Not Started' | 'In Progress' | 'Completed';
     currentStepKey?: string;

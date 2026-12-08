@@ -10,6 +10,8 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import managementRoutes from '../routes/caseManagement';
 import notificationRoutes from '../routes/notifications';
 import independentRoutes from '../routes/independentTasks';
+import caseRoutes from '../routes/case';
+import workflowRoutes from '../routes/workflows';
 import Case from '../models/caseModel';
 import User from '../models/userModel';
 import Template from '../models/workflowTemplateModel';
@@ -40,6 +42,8 @@ async function main() {
     app.use(express.json());
     app.use('/case-management', managementRoutes);
     app.use('/notifications', notificationRoutes);
+    app.use('/cases', caseRoutes);
+    app.use('/workflows', workflowRoutes);
     app.use(independentRoutes);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -54,17 +58,18 @@ async function main() {
     };
     const pass = (message: string) => console.log(`PASS ${++passed}: ${message}`);
     let number = 0;
-    const fixture = async (quality?: number) => {
+    const fixture = async (quality?: number, count = 2) => {
       number++;
+      const keys = count === 2 ? ['a', 'b'] : Array.from({ length: count }, (_, i) => `parallel-${i}`);
       const template = await Template.create({ name: `Review ${number}`, matterType: `Review ${number}`, caseType: 'Transactional Cases',
         stages: [{ key: 'delivery', title: 'Delivery', order: 1, percentage: 100 }],
-        steps: ['a', 'b'].map((key, i) => ({ key, title: `Action ${key}`, stageKey: 'delivery', order: i + 1, percentage: 50, actions: [], outputs: [] })) });
+        steps: keys.map((key, i) => ({ key, title: `Action ${key}`, stageKey: 'delivery', order: i + 1, percentage: 100 / count, actions: [], outputs: [] })) });
       const matter = await Case.create({ caseNo: `REVIEW-${number}`, parties: 'Isolated fixture', caseType: 'Transactional Cases', status: 'In Progress',
         assignedTo: 'Owner', caseAssignments: { initiator: 'Owner', reviewer: 'Reviewer', signerApprover: 'Approver' },
         budget: '1000000', workflowTemplateId: template._id, matterType: template.matterType,
         ...(quality === undefined ? {} : { caseManagement: { qualityScore: quality, qualityScoredBy: 'Reviewer', qualityScoredAt: new Date() } }) });
-      const instance = await Workflow.create({ caseId: matter._id, templateId: template._id, steps: ['a', 'b'].map((stepKey, i) => ({
-        stepKey, title: `Action ${stepKey}`, stageKey: 'delivery', stageTitle: 'Delivery', stageOrder: 1, order: i + 1, percentage: 50,
+      const instance = await Workflow.create({ caseId: matter._id, templateId: template._id, steps: keys.map((stepKey, i) => ({
+        stepKey, title: `Action ${stepKey}`, stageKey: 'delivery', stageTitle: 'Delivery', stageOrder: 1, order: i + 1, percentage: 100 / count,
         status: 'Done', doneAt: new Date(), startAt: new Date(Date.now() - 3600000), dueAt: new Date(Date.now() + 86400000),
       })) });
       await Invoice.create({ caseId: matter._id, invoiceNo: `REVIEW-INV-${number}`, year: 2026, seqYear: number, seqCase: 1, date: '2026-12-03', amount: 1000000, status: 'Paid' });
@@ -174,6 +179,60 @@ async function main() {
     assert.equal(handledReminder.emailQueueState, 'complete');
     assert.equal((await request('Other', '/notifications')).length, 0);
     pass('Finished-work reminders clear without changing email state or another user’s alerts');
+
+    const parallel = await fixture(undefined, 12);
+    const stepKeys = parallel.instance.steps.map(step => step.stepKey);
+    await Promise.all([
+      ...stepKeys.map(stepKey => request('Owner', `${parallel.url}/request-review`, { stepKey })),
+      request('Other', `${parallel.url}/request-review`, { stepKey: stepKeys[0] }, undefined, 403),
+      request('Reviewer', `/workflows/cases/${parallel.matter._id}`),
+    ]);
+    let saved = await request('Reviewer', parallel.url);
+    assert(saved.steps.every((step: any) => step.status === 'Awaiting Review'));
+    let listed = (await request('Approver', '/cases')).find((item: any) => item._id === String(parallel.matter._id));
+    assert.deepEqual(listed.workflowPending, { review: 12, approval: 0 });
+    const reviewAlerts = await Notification.countDocuments({ caseId: parallel.matter._id, type: 'CASE_MANAGEMENT_REVIEW_REQUESTED' });
+    await request('Owner', `${parallel.url}/request-review`, { stepKey: stepKeys[0] });
+    assert.equal(await Notification.countDocuments({ caseId: parallel.matter._id, type: 'CASE_MANAGEMENT_REVIEW_REQUESTED' }), reviewAlerts);
+    pass('Twelve simultaneous submissions persist after reloading, including concurrent Overview reads; denied actions do not cancel other requests');
+    await Promise.all(stepKeys.map(stepKey => request('Reviewer', `${parallel.url}/request-approval`, { stepKey })));
+    saved = await request('Reviewer', parallel.url);
+    assert(saved.steps.every((step: any) => step.status === 'Awaiting Approval'));
+    listed = (await request('Approver', '/cases')).find((item: any) => item._id === String(parallel.matter._id));
+    assert.deepEqual(listed.workflowPending, { review: 0, approval: 12 });
+    await request('Reviewer', `${parallel.url}/quality-score`, { qualityScore: 90 }, 'PUT');
+    listed = (await request('Approver', '/cases')).find((item: any) => item._id === String(parallel.matter._id));
+    assert.deepEqual(listed.workflowPending, { review: 0, approval: 12 }, 'Reviewed completion must retain optional pending sign-off');
+    pass('Parallel reviews persist and matter queue counts cover every action, including optional final sign-off after quality scoring');
+    const approved = await Promise.all(stepKeys.map(stepKey => request('Approver', `${parallel.url}/approve`, { stepKey })));
+    saved = await request('Approver', parallel.url);
+    assert(saved.steps.every((step: any) => step.status === 'Completed' && step.approvedAt));
+    assert.equal(new Set(approved.map(result => result.workflowVersion)).size, 12);
+    listed = (await request('Approver', '/cases')).find((item: any) => item._id === String(parallel.matter._id));
+    assert.deepEqual(listed.workflowPending, { review: 0, approval: 0 });
+    const locks = mongoose.connection.collection<{ _id: string; owner: string; expiresAt: Date }>('workflow_mutation_locks');
+    const assertUnlocked = async () => {
+      const deadline = Date.now() + 5000;
+      while (await locks.countDocuments() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(await locks.countDocuments(), 0);
+    };
+    await assertUnlocked();
+    pass('Twelve simultaneous approvals all survive refresh, produce ordered workflow versions and clear pending queues');
+
+    const remote = await fixture(undefined, 1);
+    await locks.insertOne({ _id: String(remote.matter._id), owner: 'other-server', expiresAt: new Date(Date.now() + 60000) });
+    let acknowledged = false;
+    const waiting = request('Owner', `${remote.url}/request-review`, { stepKey: 'parallel-0' }).then(result => { acknowledged = true; return result; });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(acknowledged, false, 'A live lease on another server must hold back writes');
+    assert.equal((await Workflow.findById(remote.instance._id))!.steps[0]!.status, 'Done');
+    await locks.deleteOne({ _id: String(remote.matter._id), owner: 'other-server' });
+    assert.equal((await waiting).steps[0].status, 'Awaiting Review');
+    await assertUnlocked();
+    await locks.insertOne({ _id: String(remote.matter._id), owner: 'stopped-server', expiresAt: new Date(Date.now() - 1000) });
+    await request('Reviewer', remote.url);
+    await assertUnlocked();
+    pass('Live leases protect writes across server instances and expired leases recover without losing actions');
     console.log(`Reviewed completion verification: ${passed} groups passed.`);
   } finally {
     if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
