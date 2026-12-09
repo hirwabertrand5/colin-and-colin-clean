@@ -11,6 +11,8 @@ import { CASE_ASSIGNMENT_ROLE_CONFIG } from '../utils/caseAssignmentContinuity';
 import { AppliedTpaSnapshot, findAppliedTpa, resolveTpaAttribution } from '../utils/tpaAttribution';
 import { baseMemberName, buildRoleByName, computeEarnedFee, resolveMemberTpa } from '../utils/workflowPercentages';
 import { buildLedgerEntryKey, buildStaffEarningsRows } from '../utils/staffEarningsLedger';
+import { withAuditActorCache } from '../utils/auditRetention';
+import { consumeActivityRateContext } from '../utils/activityRateContext';
 
 /** Called before the source document is saved, including within existing transactions. */
 export async function captureActivityRates(doc: any, workflow: boolean) {
@@ -20,13 +22,16 @@ export async function captureActivityRates(doc: any, workflow: boolean) {
   const reads = [
     () => Case.findById(doc.caseId).session(session).lean(),
     () => User.find({}).select('name role tpaHistory').session(session).lean(),
-    () => Ledger.find({ caseId: doc.caseId }).session(session).lean(),
-    () => doc.isNew ? Promise.resolve(null) : (workflow ? Workflow.findById(doc._id).session(session).lean() : Task.findById(doc._id).session(session).lean()),
+    () => Ledger.find({ caseId: doc.caseId }).select('staffKey assignmentRole keyActionKey tpaPercent').batchSize(1000).session(session).lean(),
+    () => doc.isNew ? Promise.resolve(null) : (workflow
+      ? Workflow.findById(doc._id).select('steps.stepKey steps.status steps.completionBasis steps.approvedAt steps.tpaSnapshots').session(session).lean()
+      : Task.findById(doc._id).select('tpaSnapshots').session(session).lean()),
   ];
-  const values: any[] = [];
-  if (session) {
+  const preloaded = workflow ? consumeActivityRateContext(doc) : undefined;
+  const values: any[] = preloaded ? [preloaded.matter, preloaded.users, preloaded.stored, preloaded.previous] : [];
+  if (!preloaded && session) {
     for (const read of reads) values.push(await read());
-  } else {
+  } else if (!preloaded) {
     values.push(...await Promise.all(reads.map(read => read())));
   }
   const [matter, users, stored, previous] = values;
@@ -37,29 +42,38 @@ export async function captureActivityRates(doc: any, workflow: boolean) {
   }
   if (!matter) return;
   const roles = buildRoleByName(users);
+  const previousByKey = new Map<string, any>();
+  for (const step of previous?.steps || []) if (!previousByKey.has(step.stepKey)) previousByKey.set(step.stepKey, step);
+  const storedByIdentity = new Map<string, any>();
+  for (const entry of stored) {
+    const key = JSON.stringify([entry.staffKey, entry.assignmentRole, typeof entry.keyActionKey, entry.keyActionKey]);
+    if (!storedByIdentity.has(key)) storedByIdentity.set(key, entry);
+  }
   const steps = workflow ? doc.steps : [undefined];
   for (const step of steps) {
     const target = step || doc;
     // Clients cannot replace or erase already-applied snapshots.
     const prior: any = previous;
-    const oldTarget = workflow ? prior?.steps?.find((old: any) => old.stepKey === step.stepKey) : prior;
+    const oldTarget = workflow ? previousByKey.get(step.stepKey) : prior;
     const snapshots: AppliedTpaSnapshot[] = (oldTarget?.tpaSnapshots || []).map((saved: any) => ({ ...saved }));
     for (const { role } of CASE_ASSIGNMENT_ROLE_CONFIG) {
       const attribution = resolveTpaAttribution(matter, step, role, workflow ? undefined : doc.completedAt);
       if (!attribution.name || !attribution.at) continue;
       if (!workflow && doc.status !== 'Completed') continue;
       if (findAppliedTpa(snapshots, attribution.name, role, attribution.at)) continue;
-      const saved = stored.find((entry: any) => entry.staffKey === baseMemberName(attribution.name) && entry.assignmentRole === role &&
-        (workflow ? entry.keyActionKey === step.stepKey : entry.keyActionKey === doc.workflowStepKey));
+      const actionKey = workflow ? step.stepKey : doc.workflowStepKey;
+      const saved = storedByIdentity.get(JSON.stringify([baseMemberName(attribution.name), role, typeof actionKey, actionKey]));
       snapshots.push({ staffKey: baseMemberName(attribution.name), staffName: attribution.name, assignmentRole: role,
         activityAt: attribution.at, rate: saved?.tpaPercent ?? resolveMemberTpa(attribution.name, roles, attribution.at).tpaPercent, recordedAt: new Date() });
     }
-    target.tpaSnapshots = snapshots;
+    // Keep untouched arrays clean so ticking one action does not rewrite every
+    // historical rate snapshot in a large workflow. Client edits still reset.
+    if (JSON.stringify(target.tpaSnapshots || []) !== JSON.stringify(snapshots)) target.tpaSnapshots = snapshots;
   }
 }
 
 /** Reuse the report engine; no alternate collection, quality or timeliness formula. */
-export async function loadEarningRows(caseIds?: string[], session: ClientSession | null = null) {
+async function loadEarningInputs(caseIds?: string[], session: ClientSession | null = null, withSnapshots = false) {
   // A workflow save snapshots one matter. Load its financial inputs in ONE
   // transaction read; separate queries previously required six network trips.
   if (caseIds?.length === 1 && mongoose.isValidObjectId(caseIds[0])) {
@@ -71,18 +85,20 @@ export async function loadEarningRows(caseIds?: string[], session: ClientSession
       { $lookup: { from: Invoice.collection.name, localField: '_id', foreignField: 'caseId',
         pipeline: [{ $match: { status: 'Paid' } }, { $project: { amount: 1, invoiceNo: 1, paidAt: 1, updatedAt: 1 } }], as: '_earningInvoices' } },
       { $lookup: { from: User.collection.name, pipeline: [{ $project: { name: 1, role: 1, tpaHistory: 1 } }], as: '_earningUsers' } },
+      ...(withSnapshots ? [{ $lookup: { from: Ledger.collection.name, localField: '_id', foreignField: 'caseId',
+        pipeline: [{ $project: { inputHistory: 0 } }], as: '_earningSnapshots' } }] : []),
     ]).session(session);
     const record = records[0];
-    if (!record) return [];
+    if (!record) return { rows: [], existingSnapshots: withSnapshots ? [] : undefined, actorUsers: [] };
     const { _earningInstances: instances, _earningTemplates: templates, _earningTasks: tasks,
-      _earningInvoices: invoices, _earningUsers: users, ...matter } = record;
+      _earningInvoices: invoices, _earningUsers: users, _earningSnapshots: existingSnapshots, ...matter } = record;
     const caseId = String(matter._id);
-    return buildStaffEarningsRows({ matters: [matter], users,
+    return { rows: buildStaffEarningsRows({ matters: [matter], users,
       templatesById: new Map(templates.map((t: any) => [String(t._id), t])),
       instancesByCaseId: new Map(instances.map((i: any) => [String(i.caseId), i])),
       tasksByCaseId: new Map([[caseId, tasks]]),
       paidInvoicesByCaseId: new Map([[caseId, invoices.map((invoice: any) => ({ invoiceNo: invoice.invoiceNo, amount: invoice.amount, paidAt: invoice.paidAt || invoice.updatedAt }))]]),
-      from: new Date(0), to: new Date('9999-12-31T23:59:59Z'), timeZone: 'Africa/Kigali' });
+      from: new Date(0), to: new Date('9999-12-31T23:59:59Z'), timeZone: 'Africa/Kigali' }), existingSnapshots, actorUsers: users };
   }
   const matters: any[] = await Case.find(caseIds ? { _id: { $in: caseIds } } : {}).session(session).lean();
   const ids = matters.map(m => m._id);
@@ -96,13 +112,17 @@ export async function loadEarningRows(caseIds?: string[], session: ClientSession
   const paidInvoicesByCaseId = new Map<string, any[]>();
   for (const invoice of invoices) paidInvoicesByCaseId.set(String(invoice.caseId), [...(paidInvoicesByCaseId.get(String(invoice.caseId)) || []),
     { invoiceNo: invoice.invoiceNo, amount: invoice.amount, paidAt: invoice.updatedAt }]);
-  return buildStaffEarningsRows({ matters, users, templatesById: new Map(templates.map(t => [String(t._id), t])),
+  return { rows: buildStaffEarningsRows({ matters, users, templatesById: new Map(templates.map(t => [String(t._id), t])),
     instancesByCaseId: new Map(instances.map(i => [String(i.caseId), i])), tasksByCaseId, paidInvoicesByCaseId,
-    from: new Date(0), to: new Date('9999-12-31T23:59:59Z'), timeZone: 'Africa/Kigali' });
+    from: new Date(0), to: new Date('9999-12-31T23:59:59Z'), timeZone: 'Africa/Kigali' }), existingSnapshots: undefined, actorUsers: users };
+}
+
+export async function loadEarningRows(caseIds?: string[], session: ClientSession | null = null) {
+  return (await loadEarningInputs(caseIds, session)).rows;
 }
 
 /** Event identity is unique. Frozen rates never change as further payments arrive. */
-export async function persistEarningSnapshots(rows: any[], recordedBy: string, session: ClientSession | null = null) {
+export async function persistEarningSnapshots(rows: any[], recordedBy: string, session: ClientSession | null = null, preloadedSnapshots?: any[], actorUsers?: any[]) {
   if (!session && rows.some(row => row.completionAt)) {
     const owned = await mongoose.startSession();
     try {
@@ -116,11 +136,16 @@ export async function persistEarningSnapshots(rows: any[], recordedBy: string, s
   const completedRows = rows.filter(row => row.completionAt);
   // One read for the entire matter instead of a round-trip for each staff
   // member on every action, even when all existing snapshots are unchanged.
-  const existingRows = completedRows.length
-    ? await Ledger.find({ entryKey: { $in: completedRows.map(buildLedgerEntryKey) } }).session(session).lean()
-    : [];
+  const existingRows = preloadedSnapshots || (completedRows.length
+    ? await Ledger.find({ entryKey: { $in: completedRows.map(buildLedgerEntryKey) } }).select('-inputHistory').session(session).lean()
+    : []);
   const existingByKey = new Map(existingRows.map(entry => [entry.entryKey, entry]));
   const seenKeys = new Set<string>();
+  // Separate event identities are independent, but duplicate identities retain
+  // the original sequential read-after-write path. All batches stay inside the
+  // existing transaction and are validated before a database write is issued.
+  const batched = Boolean(session) && new Set(completedRows.map(buildLedgerEntryKey)).size === completedRows.length;
+  const inserts: any[] = [], corrections: any[] = [], correctionAudits: any[] = [];
   for (const row of rows) {
     if (!row.completionAt) continue;
     const entryKey = buildLedgerEntryKey(row);
@@ -140,6 +165,15 @@ export async function persistEarningSnapshots(rows: any[], recordedBy: string, s
       currency: row.currency, completionAt: new Date(row.completionAt), statusNote: row.statusNote,
     };
     if (!existing) {
+      if (batched) {
+        const stamp = new Date();
+        const document = { ...row, ...inputs, entryKey, revision: 1, recordedBy, createdAt: stamp, updatedAt: stamp };
+        await new Ledger(document).validate();
+        // Matched inserts must be true no-ops, so the batch's modified count
+        // remains an exact fence for revision-guarded corrections.
+        inserts.push({ updateOne: { filter: { entryKey }, update: { $setOnInsert: document }, upsert: true, timestamps: false } });
+        continue;
+      }
       const result = await Ledger.updateOne({ entryKey }, { $setOnInsert: { ...row, ...inputs, entryKey, revision: 1, recordedBy } }, { ...(session ? { session } : {}), upsert: true, runValidators: true });
       if (result.upsertedCount) created++;
       continue;
@@ -147,6 +181,19 @@ export async function persistEarningSnapshots(rows: any[], recordedBy: string, s
     const changed = Object.entries(inputs).some(([key, value]) => (key === 'completionAt' || key === 'rateActivityAt')
       ? (existing[key] ? +new Date(existing[key]) : null) !== (value ? +new Date(value as Date) : null) : (existing[key] ?? null) !== (value ?? null));
     if (!changed) continue;
+    if (batched) {
+      const correctionReason = 'Collection or scoring inputs changed; original applied TPA retained.';
+      const validation = Ledger.hydrate(existing);
+      validation.set({ ...inputs, recordedBy, correctionReason, revision: existing.revision + 1 });
+      await validation.validate([...Object.keys(inputs), 'recordedBy', 'correctionReason', 'revision']);
+      corrections.push({ updateOne: { filter: { entryKey, revision: existing.revision }, update: {
+        $set: { ...inputs, recordedBy, correctionReason }, $inc: { revision: 1 },
+        $push: { inputHistory: { ...existing, _id: undefined, inputHistory: undefined, retainedAt: new Date() } },
+      } } });
+      correctionAudits.push({ caseId: row.caseId, actorName: recordedBy, action: 'EARNING_SNAPSHOT_REFRESHED',
+        message: 'Collection/scoring inputs refreshed with original TPA retained', detail: JSON.stringify({ entryKey, revision: existing.revision + 1 }) });
+      continue;
+    }
     const result = await Ledger.updateOne({ entryKey, revision: existing.revision }, {
       $set: { ...inputs, recordedBy, correctionReason: 'Collection or scoring inputs changed; original applied TPA retained.' },
       $inc: { revision: 1 }, $push: { inputHistory: { ...existing, _id: undefined, inputHistory: undefined, retainedAt: new Date() } },
@@ -156,19 +203,30 @@ export async function persistEarningSnapshots(rows: any[], recordedBy: string, s
       message: 'Collection/scoring inputs refreshed with original TPA retained', detail: JSON.stringify({ entryKey, revision: existing.revision + 1 }) }], { session });
     superseded++;
   }
+  if (inserts.length || corrections.length) {
+    const result = await Ledger.bulkWrite([...inserts, ...corrections], { ...(session ? { session } : {}), ordered: true });
+    created += result.upsertedCount;
+    if (result.modifiedCount !== corrections.length) throw new Error('Earning snapshot changed concurrently. Retry the activity.');
+  }
+  if (corrections.length) {
+    await withAuditActorCache(() => AuditLog.insertMany(correctionAudits, { session, ordered: true }), actorUsers);
+    superseded += corrections.length;
+  }
   return { created, superseded, persisted: rows.filter(row => row.completionAt).length };
 }
 
 export async function snapshotCaseEarnings(caseId: unknown, session: ClientSession | null = null) {
   if (!caseId || !mongoose.isValidObjectId(caseId)) return;
   if (session) {
-    await persistEarningSnapshots(await loadEarningRows([String(caseId)], session), 'Automatic activity snapshot', session);
+    const { rows, existingSnapshots, actorUsers } = await loadEarningInputs([String(caseId)], session, true);
+    await persistEarningSnapshots(rows, 'Automatic activity snapshot', session, existingSnapshots, actorUsers);
     return;
   }
   const owned = await mongoose.startSession();
   try {
     await owned.withTransaction(async () => {
-      await persistEarningSnapshots(await loadEarningRows([String(caseId)], owned), 'Automatic activity snapshot', owned);
+      const { rows, existingSnapshots, actorUsers } = await loadEarningInputs([String(caseId)], owned, true);
+      await persistEarningSnapshots(rows, 'Automatic activity snapshot', owned, existingSnapshots, actorUsers);
     });
   } finally { await owned.endSession(); }
 }

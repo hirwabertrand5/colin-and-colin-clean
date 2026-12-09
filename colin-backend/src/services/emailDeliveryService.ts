@@ -1,15 +1,31 @@
 import { randomUUID } from 'node:crypto';
+import { Types } from 'mongoose';
 import EmailDelivery from '../models/emailDeliveryModel';
 import User from '../models/userModel';
 import NotificationPreferences from '../models/notificationPreferencesModel';
 import Notification from '../models/notificationModel';
 import EmailWebhook from '../models/emailWebhookModel';
+import Workflow from '../models/workflowInstanceModel';
 import { ClientIntakeLink, ClientIntakeSubmission } from '../models/digitalIntakeModel';
 import { reminderIsCurrent } from './reminderValidityService';
 import { sendEmailResend, validEmail } from './emailResendService';
 import { categoryForType, prefAllows, notificationEmailEnabled, emailAllowedInRollout } from './notificationPolicy';
 import { buildNotificationEmail } from './notificationTemplateService';
 import { buildCaseReminderEmail, currentCaseReminderNotifications, isGroupedCaseReminder, queueCaseReminderEmail } from './caseReminderEmailService';
+
+/** Client completion mail is transactional, independent of staff alert preferences. */
+export const queueWorkflowCompletionEmail = async (caseId: string, stepKey: string, approvedAt: Date, recipients: string[], subject: string, html: string) => {
+  const addresses = [...new Set(recipients.map(value => value.trim().toLowerCase()).filter(Boolean))];
+  if (!addresses.length) return;
+  await EmailDelivery.bulkWrite(addresses.map(to => {
+    const key = `workflow-completion:${caseId}:${stepKey}:${+approvedAt}:${to}`;
+    return { updateOne: { filter: { key }, update: { $setOnInsert: {
+      key, to, category: 'workflowCompletion', subject, html, workflowCompletion: { caseId: new Types.ObjectId(caseId), stepKey, approvedAt },
+      status: validEmail(to) ? 'pending' : 'failed', nextAttemptAt: new Date(),
+      ...(validEmail(to) ? {} : { lastCode: 'EMAIL_RECIPIENT_INVALID', lastError: 'The recipient has no valid email address.' }),
+    } }, upsert: true } };
+  }), { ordered: true });
+};
 
 export const queueNotificationEmail = async (notification: any) => {
   // Intake sends its complete summary and receipt through its transactional outbox.
@@ -63,7 +79,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
   let processed = 0;
   for (; processed < limit; processed++) {
     const claimId = randomUUID();
-    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: 'intake' }), $or: [
+    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: { $in: ['intake', 'workflowCompletion'] } }), $or: [
       { status: 'pending', nextAttemptAt: { $lte: now } },
       { status: 'processing', leaseUntil: { $lte: now } },
     ] }, { $set: { status: 'processing', claimId, leaseUntil: new Date(now.getTime() + 120000) }, $inc: { attempts: 1 } }, { returnDocument: 'after', sort: { nextAttemptAt: 1 } });
@@ -75,6 +91,11 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
       continue;
     }
     const intake = delivery.category === 'intake' && delivery.intakeLinkId;
+    const completion = delivery.category === 'workflowCompletion';
+    const completionContext = delivery.workflowCompletion;
+    const completionCurrent = completion && completionContext?.caseId && completionContext.stepKey && completionContext.approvedAt &&
+      await Workflow.exists({ caseId: completionContext.caseId,
+        steps: { $elemMatch: { stepKey: completionContext.stepKey, status: 'Completed', approvedAt: completionContext.approvedAt } } });
     const intakeLink = intake ? await ClientIntakeLink.findById(delivery.intakeLinkId).select('submittedAt submissionId').lean<any>() : null;
     const intakeCurrent = intakeLink?.submittedAt && await ClientIntakeSubmission.exists({ _id: intakeLink.submissionId, deletedAt: null });
     const grouped = delivery.reminderGroup?.caseId && delivery.notificationIds?.length;
@@ -82,7 +103,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
     const notification = members ? members[0] : delivery.notificationId ? await Notification.findById(delivery.notificationId).lean() : null;
     const user = delivery.userId ? await User.findById(delivery.userId).select('isActive email').lean() : null;
     const prefs = delivery.userId ? await NotificationPreferences.findOne({ userId: delivery.userId }).lean() : null;
-    if (intake ? !intakeCurrent : !notification || (!members && !(await reminderIsCurrent(notification, now))) || (delivery.userId && (!user || user.isActive === false || user.email !== delivery.to)) || !prefAllows(prefs, delivery.category, notification?.type) || !emailAllowedInRollout(delivery.to)) {
+    if (completion ? !completionCurrent : intake ? !intakeCurrent : !notification || (!members && !(await reminderIsCurrent(notification, now))) || (delivery.userId && (!user || user.isActive === false || user.email !== delivery.to)) || !prefAllows(prefs, delivery.category, notification?.type) || !emailAllowedInRollout(delivery.to)) {
       await EmailDelivery.updateOne(filter, { $set: { status: 'suppressed', lastCode: 'RECIPIENT_OR_PREFERENCES_CHANGED' } });
       continue;
     }

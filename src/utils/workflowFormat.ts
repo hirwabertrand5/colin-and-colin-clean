@@ -13,6 +13,19 @@ export const splitLines = (value: unknown): string[] =>
     .map((line) => line.trim())
     .filter(Boolean);
 
+const moneyFormatters = new Map<string, Intl.NumberFormat>();
+/** Reuse the same formatter while rendering large action lists. */
+export const formatWorkflowMoney = (amount: number | null | undefined, currency?: string): string => {
+  if (amount == null || !Number.isFinite(Number(amount))) return '_';
+  const key = String(currency || 'RWF');
+  let formatter = moneyFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency: key, maximumFractionDigits: 0 });
+    moneyFormatters.set(key, formatter);
+  }
+  return formatter.format(Number(amount));
+};
+
 // Matches a manually-entered Key Action numbering prefix such as "1. ", "12. ",
 // "1) " or "(1) ". Only this clear pattern is removed — numbers that are part of
 // the wording itself (e.g. "Review Article 15 requirements") are never touched.

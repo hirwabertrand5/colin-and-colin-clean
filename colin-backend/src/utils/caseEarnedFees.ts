@@ -179,6 +179,12 @@ export const computeCaseTeamEarnedFees = ({
   const contributionKey = (role: CaseAssignmentRole, name: string) => `${role}:${normalizeName(name)}`;
   const assignmentContributors = getCaseAssignmentContributors(caseDoc);
   const steps: any[] = Array.isArray(workflowInstance?.steps) ? workflowInstance.steps : [];
+  const stepsByKey = new Map<string, any>();
+  for (const step of steps) {
+    const key = String(step?.stepKey || '');
+    if (!stepsByKey.has(key)) stepsByKey.set(key, step);
+  }
+  const taskSnapshots = { tpaSnapshots: tasks.flatMap(task => task.tpaSnapshots || []) };
   const contributorByKey = new Map(
     assignmentContributors.map((contributor) => [contributionKey(contributor.role, contributor.name), contributor])
   );
@@ -215,7 +221,7 @@ export const computeCaseTeamEarnedFees = ({
   for (const action of completedActions || []) {
     const actionKey = String(action?.key || '').trim();
     if (!actionKey) continue;
-    const workflowStep = steps.find((step: any) => String(step?.stepKey || '') === actionKey);
+    const workflowStep = stepsByKey.get(actionKey);
     for (const { role } of CASE_ASSIGNMENT_ROLE_CONFIG) {
       const attribution = resolveTpaAttribution(caseDoc, workflowStep, role, action.completedAt);
       const ownershipAt = attribution.at;
@@ -230,7 +236,7 @@ export const computeCaseTeamEarnedFees = ({
       const key = contributionKey(role, owner);
       const keys = actionKeysByRoleAndMember.get(key) || new Set<string>();
       const allocations = rateBases.get(key) || [];
-      allocations.push({ key: actionKey, base: Number(actionCollectedBaseByKey.get(actionKey)) || 0, rate: activityTpaRate(workflowStep, { tpaSnapshots: tasks.flatMap(task => task.tpaSnapshots || []) }, owner, role, ownershipAt || action.completedAt || new Date(0), roleByName) });
+      allocations.push({ key: actionKey, base: Number(actionCollectedBaseByKey.get(actionKey)) || 0, rate: activityTpaRate(workflowStep, taskSnapshots, owner, role, ownershipAt || action.completedAt || new Date(0), roleByName) });
       rateBases.set(key, allocations);
       keys.add(actionKey);
       actionKeysByRoleAndMember.set(key, keys);
@@ -293,7 +299,7 @@ export const computeCaseTeamEarnedFees = ({
     const completedMine = mine.filter((task: any) => String(task?.status || '').toLowerCase() === 'completed');
     const ownedActionScores = Array.from(new Set([...spec.keyActionKeys, ...spec.performedKeyActionKeys]))
       .map((key) => {
-        const step = steps.find((item: any) => String(item?.stepKey || '') === key);
+        const step = stepsByKey.get(key);
         const delegatedEvent = (Array.isArray(step?.independentContributors) ? step.independentContributors : []).find(
           (entry: any) =>
             String(entry?.role || '') === spec.label &&

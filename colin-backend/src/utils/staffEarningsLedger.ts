@@ -140,11 +140,14 @@ export type BuildStaffEarningsInput = {
   inPeriodOnly?: boolean;
 };
 
+const stampFormatters = new Map<string, Intl.DateTimeFormat>();
+
 /** Render an instant with its UTC offset so the evidence is unambiguous. */
 const localStamp = (date: Date | null, timeZone?: string) => {
   if (!date) return null;
   try {
-    const formatted = new Intl.DateTimeFormat('en-CA', {
+    let formatter = timeZone ? stampFormatters.get(timeZone) : undefined;
+    if (!formatter) formatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: timeZone || undefined,
       year: 'numeric',
       month: '2-digit',
@@ -153,7 +156,12 @@ const localStamp = (date: Date | null, timeZone?: string) => {
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
-    }).format(date);
+    });
+    if (timeZone && !stampFormatters.has(timeZone)) {
+      if (stampFormatters.size >= 32) stampFormatters.delete(stampFormatters.keys().next().value!);
+      stampFormatters.set(timeZone, formatter);
+    }
+    const formatted = formatter.format(date);
     const offsetMinutes = -date.getTimezoneOffset();
     const sign = offsetMinutes >= 0 ? '+' : '-';
     const absolute = Math.abs(offsetMinutes);

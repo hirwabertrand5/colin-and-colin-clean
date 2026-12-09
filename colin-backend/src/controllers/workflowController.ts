@@ -8,11 +8,13 @@ import Invoice from '../models/invoiceModel';
 import Document from '../models/documentModel';
 import Task from '../models/taskModel';
 import User from '../models/userModel';
+import Ledger from '../models/staffEarningsLedgerModel';
+import { primeActivityRateCapture } from '../utils/activityRateContext';
 import { writeAudit } from '../services/auditService';
 import { createNotification, sendSms } from '../services/notifyService';
 import { notifyMatterParticipants } from '../services/activityNotificationService';
 import { formatNotificationTime } from '../utils/notificationTime';
-import { sendEmailResend } from '../services/emailResendService';
+import { queueWorkflowCompletionEmail } from '../services/emailDeliveryService';
 import { buildInstanceSteps, isStepChecklistReadyToAutoComplete } from '../utils/workflowCompute';
 import {
   hasActiveFixedAmendment,
@@ -670,7 +672,7 @@ const completeStepInternal = async (
   c: any,
   inst: any,
   stepKey: string,
-  options?: { finalApproval?: boolean; template?: { stages?: unknown } | null }
+  options?: { finalApproval?: boolean; template?: { stages?: unknown } | null; notificationUsers?: any[] }
 ) => {
   const step = (inst.steps || []).find((s: any) => s.stepKey === stepKey);
   if (!step) throw new Error('Step not found.');
@@ -738,10 +740,11 @@ const completeStepInternal = async (
   await saveWorkflowWithCaseProgress(c, inst);
 
   // Include stage transition info when available
-  if (finalApproval && !previouslyApproved) await notifyMatterParticipants(c, {
+  const sideEffects: Promise<unknown>[] = [];
+  if (finalApproval && !previouslyApproved) sideEffects.push(notifyMatterParticipants(c, {
     type: 'APPROVAL_COMPLETED', title: `Work approved: ${step.title}`, message: `${step.title} has been approved by ${actor.actorName} on ${c.caseNo}.`,
     link: `/cases/${c._id}`, dedupeKey: `KEY_ACTION_APPROVED:${inst._id}:${stepKey}:${step.approvedAt.toISOString()}`,
-  }, (step.independentContributors || []).map((contributor: any) => contributor.name).filter(Boolean), { deferEmailQueue: true, acknowledgedUserIds: actor.actorUserId ? [actor.actorUserId] : [] });
+  }, (step.independentContributors || []).map((contributor: any) => contributor.name).filter(Boolean), { deferEmailQueue: true, acknowledgedUserIds: actor.actorUserId ? [actor.actorUserId] : [], knownUsers: options?.notificationUsers }));
   const prevStage = (inst.steps || []).find((s: any) => s.stepKey === stepKey)?.stageKey || 'unknown';
   const newStage = (() => {
     if (!inst.currentStepKey) return undefined;
@@ -753,27 +756,28 @@ const completeStepInternal = async (
   if (previousStepStatus) stepDetailParts.push(`from ${previousStepStatus} to ${step.status}`);
   if (prevStage && newStage && prevStage !== newStage) stepDetailParts.push(`stage: ${prevStage} â†’ ${newStage}`);
 
-  await writeAudit({
+  sideEffects.push(writeAudit({
     caseId: String(c._id),
     actorName: actor.actorName,
     ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
     action: finalApproval ? 'CASE_MANAGEMENT_APPROVED' : 'WORKFLOW_STEP_COMPLETED',
     message: finalApproval ? 'Approved workflow step' : 'Completed workflow step',
     detail: stepDetailParts.join(' â€¢ '),
-  });
+  }));
 
   // If the case workflow status changed, write a CASE_UPDATED audit entry
   const newCaseWorkflowStatus = c.workflowProgress?.status;
   if (previousCaseWorkflowStatus !== newCaseWorkflowStatus) {
-    await writeAudit({
+    sideEffects.push(writeAudit({
       caseId: String(c._id),
       actorName: actor.actorName,
       ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
       action: 'CASE_UPDATED',
       message: 'Case workflow status updated',
       detail: `Workflow status: ${previousCaseWorkflowStatus || 'unknown'} â†’ ${newCaseWorkflowStatus}`,
-    });
+    }));
   }
+  await Promise.all(sideEffects);
 
   // Notifications for ownership transfer approval (finalization)
   try {
@@ -784,34 +788,28 @@ const completeStepInternal = async (
       const phones = contacts.map((p: any) => String(p.phone || '').trim()).filter(Boolean);
 
       const subject = 'Vehicle Ownership Transfer Completed';
-      const plate = (c.parties || '') as string;
       const html = `<p>The ownership transfer has been completed for case ${String(c.caseNo || '')}.</p><p>Reference: ${String(c.caseNo || '')}</p>`;
-      // Send emails (best-effort)
+      const deliveries: Promise<unknown>[] = [];
+      // Persist client mail for the worker; a slow provider never holds approval.
       if (emails.length) {
-        try {
-          await sendEmailResend(emails, subject, html);
-        } catch {
-          // ignore email send failures
-        }
+        deliveries.push(queueWorkflowCompletionEmail(String(c._id), stepKey, step.approvedAt, emails, subject, html));
       }
 
       // Send SMS placeholder
       if (phones.length) {
-        try {
-          await sendSms(phones, `Ownership transfer completed for case ${String(c.caseNo || '')}.` , String(c._id));
-        } catch {}
+        deliveries.push(sendSms(phones, `Ownership transfer completed for case ${String(c.caseNo || '')}.` , String(c._id)));
       }
 
       // In-app notification for internal staff roles
-      try {
-        await createNotification({
+      deliveries.push(createNotification({
           type: 'WORKFLOW_NOTIFICATION',
           title: 'Ownership transfer approved',
           message: `Ownership transfer approved for case ${String(c.caseNo || '')}`,
           audienceRoles: ['executive_assistant', 'associate', 'partner', 'compliance_officer'],
           caseId: String(c._id),
-        } as any);
-      } catch {}
+          dedupeKey: `OWNERSHIP_TRANSFER_APPROVED:${inst._id}:${stepKey}:${step.approvedAt.toISOString()}`,
+        }, { deferEmailQueue: true }));
+      await Promise.allSettled(deliveries);
     }
   } catch (e) {
     // swallow notification errors to avoid breaking primary flow
@@ -1351,7 +1349,7 @@ export const attachOutputDocument = async (req: AuthRequest, res: Response) => {
 export { completeStepInternal as completeStepForCase };
 
 /** Complete reviewed work as soon as a valid matter quality score is present. */
-export const completeReviewedStepsForCase = async (actor: { actorName: string; actorUserId?: string | undefined }, c: any, inst: any, template?: any) => {
+export const completeReviewedStepsForCase = async (actor: { actorName: string; actorUserId?: string | undefined }, c: any, inst: any, template?: any, auditEntries?: Array<Parameters<typeof writeAudit>[0]>) => {
   const score = c.caseManagement?.qualityScore;
   if (!inst || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) return 0;
   const ready = inst.steps.filter((step: any) => step.status === 'Awaiting Approval' && step.reviewedAt);
@@ -1367,11 +1365,32 @@ export const completeReviewedStepsForCase = async (actor: { actorName: string; a
   inst.currentStepKey = next?.stepKey;
   inst.status = next ? 'Active' : 'Completed';
   await saveWorkflowWithCaseProgress(c, inst);
-  await writeAudit({ caseId: String(c._id), actorName: actor.actorName,
+  const audit: Parameters<typeof writeAudit>[0] = { caseId: String(c._id), actorName: actor.actorName,
     ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}), action: 'WORKFLOW_STEP_COMPLETED',
     message: 'Completed reviewed and quality-scored Key Actions', detail: ready.map((step: any) => `${step.stepKey}: ${step.title}`).join('; '),
-  });
+  };
+  if (auditEntries) auditEntries.push(audit);
+  else await writeAudit(audit);
   return ready.length;
+};
+
+/** Load the saved matter, workflow and ordering template in one database trip.
+ * Hydration retains normal validation, version guards and accounting hooks.
+ */
+const loadWorkflowActionContext = async (caseId: string, includeTemplate = true) => {
+  const [record]: any[] = await Case.aggregate([
+    { $match: { _id: new mongoose.Types.ObjectId(caseId) } },
+    { $lookup: { from: WorkflowInstance.collection.name, localField: '_id', foreignField: 'caseId', as: '_actionWorkflows' } },
+    ...(includeTemplate ? [{ $lookup: { from: WorkflowTemplate.collection.name, localField: '_actionWorkflows.templateId', foreignField: '_id', as: '_actionTemplates' } }] : []),
+    { $lookup: { from: User.collection.name, pipeline: [{ $project: { name: 1, role: 1, tpaHistory: 1 } }], as: '_actionUsers' } },
+    { $lookup: { from: Ledger.collection.name, localField: '_id', foreignField: 'caseId',
+      pipeline: [{ $project: { staffKey: 1, assignmentRole: 1, keyActionKey: 1, tpaPercent: 1 } }], as: '_actionRates' } },
+  ]);
+  if (!record) return { caseDoc: null, inst: null, template: null };
+  const { _actionWorkflows: workflows, _actionTemplates: templates, _actionUsers: users, _actionRates: stored, ...matter } = record;
+  const inst = workflows[0] ? WorkflowInstance.hydrate(workflows[0]) : null;
+  if (inst) primeActivityRateCapture(inst, { matter, users, stored, previous: workflows[0] });
+  return { caseDoc: Case.hydrate(matter), inst, template: templates?.[0] || null };
 };
 
 // Complete a step (admin only)
@@ -1380,22 +1399,18 @@ export const completeStep = async (req: AuthRequest, res: Response) => {
     const { caseId, stepKey } = req.params as any;
 
     // Complete a Key Action (admin, or the matter's assigned members).
-    const c: any = await Case.findById(caseId);
+    const { caseDoc: c, inst, template }: any = await loadWorkflowActionContext(caseId);
     if (!c) return res.status(404).json({ message: 'Case not found.' });
 
     if (!canManageWorkflowStepsOfCase(req, c)) {
       return res.status(403).json({ message: 'Only the members assigned to this matter can complete its Key Actions.' });
     }
 
-    const inst: any = await WorkflowInstance.findOne({ caseId: c._id });
     if (!inst) return res.status(404).json({ message: 'Workflow instance not found.' });
 
     // The Overview is sequential for new work. Use the live template stage
     // order, not a potentially stale instance rank, so the same Key Action is
     // unlocked on screen and through this API.
-    const template: any = inst.templateId
-      ? await WorkflowTemplate.findById(inst.templateId).select('stages').lean()
-      : null;
     const earlierPending = findEarlierPendingWorkStep(inst, stepKey, template);
     if (earlierPending) {
       const error: any = new Error(
@@ -1420,14 +1435,13 @@ export const reopenStep = async (req: AuthRequest, res: Response) => {
   try {
     const { caseId, stepKey } = req.params as any;
 
-    const c: any = await Case.findById(caseId);
+    const { caseDoc: c, inst }: any = await loadWorkflowActionContext(caseId, false);
     if (!c) return res.status(404).json({ message: 'Case not found.' });
 
     if (!canManageWorkflowStepsOfCase(req, c)) {
       return res.status(403).json({ message: 'Only the members assigned to this matter can reopen its Key Actions.' });
     }
 
-    const inst: any = await WorkflowInstance.findOne({ caseId: c._id });
     if (!inst) return res.status(404).json({ message: 'Workflow instance not found.' });
 
     const wasCompletedMatter = isClosedCaseWorkflow(c, inst);

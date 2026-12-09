@@ -89,5 +89,5 @@ export async function prepareNavigationRequest(url: string, init: RequestInit) {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => { if (!event.key || ['token', 'user'].includes(event.key)) clearNavigationRequests(); });
-  window.addEventListener('pagehide', clearNavigationRequests);
+  window.addEventListener('pagehide', () => clearNavigationRequests());
 }

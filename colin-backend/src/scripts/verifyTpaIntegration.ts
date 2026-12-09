@@ -19,7 +19,7 @@ import AuditLog from '../models/auditLogModel';
 import { computeCaseEarnedFees } from '../utils/caseEarnedFees';
 import { buildRoleByName } from '../utils/workflowPercentages';
 import { resolveTpaRate } from '../utils/tpaRates';
-import { loadEarningRows, snapshotCaseEarnings } from '../services/earningSnapshotService';
+import { loadEarningRows, snapshotCaseEarnings, persistEarningSnapshots } from '../services/earningSnapshotService';
 
 async function main() {
   process.env.JWT_SECRET = 'isolated-tpa-verification-only';
@@ -219,6 +219,28 @@ async function main() {
     assert.equal((await request(url, { kind: 'normal', rate: 8, from: at(12).slice(0,19), reason: 'Missing timezone', revision: currentConfig.revision })).status, 400);
     assert.equal(await AuditLog.countDocuments({ action: 'USER_TPA_CHANGED' }), currentConfig.revision);
     pass('Backend requires start dates/timezones, rejects forged applied rates, and audits every committed administrative change');
+    const ledgerBeforeBatch = await Ledger.find({ caseId: invoiceFixture.matter._id }).sort({ entryKey: 1 }).lean();
+    await Invoice.collection.updateOne({ _id: pendingInvoice._id }, { $set: { amount: 600000 } });
+    const batchAudit = AuditLog.insertMany;
+    (AuditLog as any).insertMany = async () => { throw new Error('Injected earnings audit failure'); };
+    try { await assert.rejects(snapshotCaseEarnings(invoiceFixture.matter._id), /Injected earnings audit failure/); }
+    finally { AuditLog.insertMany = batchAudit; }
+    assert.deepEqual(await Ledger.find({ caseId: invoiceFixture.matter._id }).sort({ entryKey: 1 }).lean(), ledgerBeforeBatch,
+      'Every amount, revision and history entry rolls back if the batch audit fails');
+    pass('Batched financial corrections roll back completely when their audit cannot be persisted');
+
+    const changedRows = await loadEarningRows([String(invoiceFixture.matter._id)]);
+    const staleSnapshots = ledgerBeforeBatch.map((entry: any, index) => index === 0 ? { ...entry, revision: entry.revision - 1 } : entry);
+    const staleSession = await mongoose.startSession();
+    try {
+      await assert.rejects(staleSession.withTransaction(async () => {
+        await persistEarningSnapshots(changedRows, 'Synthetic revision conflict', staleSession, staleSnapshots);
+      }), /changed concurrently/);
+    } finally { await staleSession.endSession(); }
+    assert.deepEqual(await Ledger.find({ caseId: invoiceFixture.matter._id }).sort({ entryKey: 1 }).lean(), ledgerBeforeBatch,
+      'One stale revision aborts all other updates in the batch');
+    await Invoice.collection.updateOne({ _id: pendingInvoice._id }, { $set: { amount: 500000 } });
+    pass('A stale financial revision rejects the whole batch without partial writes');
     console.log(`All ${passed} TPA integration scenarios passed.`);
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));

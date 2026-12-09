@@ -3,9 +3,18 @@ import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
 import { formatNotificationTime } from '../utils/notificationTime';
 import IndependentTask from '../modules/independentTasks/models/independentTaskModel';
 
-export const notifyPeople = async (identities: string[], notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds'>, options?: { deferEmailQueue?: boolean; acknowledgedUserIds?: string[] }) => {
+type ParticipantNotificationOptions = { deferEmailQueue?: boolean; acknowledgedUserIds?: string[]; knownUsers?: any[] | undefined };
+
+export const notifyPeople = async (identities: string[], notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds'>, options?: ParticipantNotificationOptions) => {
   const ids = new Set<string>();
-  const users = await Promise.all([...new Set(identities.filter(Boolean))].map(findUserByAssigneeString));
+  const users = await Promise.all([...new Set(identities.filter(Boolean))].map(identity => {
+    if (!options?.knownUsers) return findUserByAssigneeString(identity);
+    // Keep the same exact-name / lowercased-email matching as the database
+    // resolver. This list was read by this request, never cached globally.
+    const value = String(identity).trim();
+    const matches = options.knownUsers.filter(user => value.includes('@') ? user.email === value.toLowerCase() : user.name === value);
+    return matches.length > 1 ? findUserByAssigneeString(identity) : matches[0] || null;
+  }));
   for (const user of users) {
     if (user && user.isActive !== false) ids.add(String(user._id));
   }
@@ -39,7 +48,7 @@ export const notifyTaskChanges = async (before: any, after: any, independent = f
     message: `${after.title} has been ${decision}.${after.approvalComment ? `\nFeedback: ${after.approvalComment}` : ''}`, dedupeKey: `TASK_DECISION:${after._id}:${revision}` });
 };
 
-export const notifyMatterParticipants = async (matter: any, notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds' | 'caseId'>, contributors: string[] = [], options?: { deferEmailQueue?: boolean; acknowledgedUserIds?: string[] }) => {
+export const notifyMatterParticipants = async (matter: any, notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds' | 'caseId'>, contributors: string[] = [], options?: ParticipantNotificationOptions) => {
   const identities = [matter.assignedTo, matter.caseAssignments?.initiator, matter.caseAssignments?.reviewer, matter.caseAssignments?.signerApprover, ...contributors];
   if (notification.type === 'DEADLINE_CHANGED') {
     // A deadline amendment can shift downstream work held by temporary contributors.

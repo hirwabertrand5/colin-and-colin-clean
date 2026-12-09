@@ -2,7 +2,7 @@ import ContributionBadge from '../ui/ContributionBadge';
 import './CaseManagementTab.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowRight, Award, CheckCircle2, ClipboardCheck, FileText, Paperclip, Send, Stamp, Trash2, Upload, UserCheck } from 'lucide-react';
+import { ArrowRight, Award, CheckCircle2, ClipboardCheck, FileText, Loader2, Paperclip, Send, Stamp, Trash2, Upload, UserCheck } from 'lucide-react';
 import {
   getCaseManagement,
   requestReview,
@@ -16,6 +16,8 @@ import {
 import { getDocumentsForCase, addDocumentToCase, deleteDocument, CaseDocument } from '../../services/documentService';
 import { formatDeadlineDateTime, formatWorkDateTime, getKeyActionDeadlineClock, getUrgencyClass } from '../../utils/workflowDeadline';
 import { uploadedFileUrl, handleRestrictedIntakeDownload } from '../../services/apiConfig';
+import { formatWorkflowMoney as formatMoney } from '../../utils/workflowFormat';
+import { projectCaseManagement, type PendingCaseManagementAction } from '../../utils/caseManagementProjection';
 
 type Props = {
   caseId: string;
@@ -29,15 +31,6 @@ type Props = {
 };
 
 const DASH = '_';
-
-const formatMoney = (amount: number | null | undefined, currency?: string) => {
-  if (amount === null || amount === undefined || !Number.isFinite(Number(amount))) return DASH;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: String(currency || 'RWF'),
-    maximumFractionDigits: 0,
-  }).format(Number(amount));
-};
 
 const STATUS_CHIP: Record<string, string> = {
   'Not Started': 'border border-gray-300 bg-gray-50 text-gray-600',
@@ -60,7 +53,7 @@ const LIFECYCLE_LABEL: Record<string, string> = {
 export default function CaseManagementTab({ caseId, currentUserName, currentUserEmail, onWorkflowChanged, onDocumentsChanged, focusStepKey }: Props) {
   void currentUserName;
   void currentUserEmail;
-  const [state, setState] = useState<CaseManagementState | null>(null);
+  const [confirmedState, setState] = useState<CaseManagementState | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
@@ -68,7 +61,8 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   const workflowChanged = useRef(onWorkflowChanged);
   workflowChanged.current = onWorkflowChanged;
   const loadRequest = useRef(0);
-  const pendingActions = useRef(new Set<string>());
+  const pendingActions = useRef(new Map<string, PendingCaseManagementAction>());
+  const state = useMemo(() => confirmedState && projectCaseManagement(confirmedState, pendingActions.current.values()), [confirmedState, pendingKeys]);
   const viewGeneration = useRef(0);
   const [returnStepKey, setReturnStepKey] = useState('');
   const [returnReason, setReturnReason] = useState('');
@@ -149,7 +143,8 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
 
   useEffect(() => {
     viewGeneration.current++;
-    pendingActions.current = new Set();
+    pendingActions.current = new Map();
+    setState(null);
     setPendingKeys([]);
     void load();
     void reloadDocuments();
@@ -201,18 +196,19 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     void onWorkflowChanged?.();
   };
 
-  const runStepAction = async (step: CaseManagementStep, action: string,
+  const runStepAction = async (step: CaseManagementStep, action: PendingCaseManagementAction['kind'],
     save: () => Promise<CaseManagementState>, failure: string) => {
     if (!state || qualitySaving || busy) return;
     const actions = pendingActions.current;
-    if ([...actions].some(key => key.endsWith(`:${step.stepKey}`))) return;
+    if ([...actions.values()].some(item => item.stepKey === step.stepKey)) return;
     const key = `${action}:${step.stepKey}`;
     const generation = viewGeneration.current;
-    actions.add(key);
-    setPendingKeys([...actions]);
+    actions.set(key, { kind: action, stepKey: step.stepKey, at: new Date().toISOString() });
+    setPendingKeys([...actions.values()].map(item => item.stepKey));
     setErr('');
     try {
-      // Send every accepted click now. Display saved state only after acknowledgement.
+      // Send each click now; rebase provisional rows onto the newest server
+      // response. An older response cannot undo another confirmed action.
       const next = await save();
       if (generation !== viewGeneration.current) return;
       setState(current => !current || (next.workflowVersion ?? 0) >= (current.workflowVersion ?? 0) ? next : current);
@@ -223,7 +219,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
     } finally {
       actions.delete(key);
       if (generation === viewGeneration.current) {
-        setPendingKeys([...actions]);
+        setPendingKeys([...actions.values()].map(item => item.stepKey));
         if (!actions.size) void workflowChanged.current?.();
       }
     }
@@ -279,9 +275,10 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   return (
     <div className="space-y-4">
       {loading ? <div className="text-xs text-gray-500 dark:text-gray-400">Refreshing…</div> : null}
-      {busy || pendingKeys.length > 0 ? <div role="status" className="text-xs text-gray-500 dark:text-gray-400">Saving changes…</div> : null}
+      {busy ? <div role="status" className="text-xs text-gray-500 dark:text-gray-400">Saving changes…</div> : null}
+      {pendingKeys.length > 0 ? <div role="status" aria-live="polite" className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"><Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />Syncing {pendingKeys.length === 1 ? 'change' : `${pendingKeys.length} changes`} in background…</div> : null}
       {err ? (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
           {err}
         </div>
       ) : null}
@@ -719,13 +716,17 @@ function KeyActionsList(props: {
               </header>
               <div className="space-y-3 p-4">
         {stageGroup.steps.map((step, actionIndex) => {
-          const stepSaving = pendingKeys.some(key => key.endsWith(`:${step.stepKey}`));
+          const stepSaving = pendingKeys.includes(step.stepKey);
+          const deadlineClock = getKeyActionDeadlineClock(step);
           const stepBusy = Boolean(busy) || stepSaving;
           const chipClass = STATUS_CHIP[step.status] || STATUS_CHIP['Not Started'];
           const isFocused = focusStepKey && step.stepKey === focusStepKey;
           return (
             <div
               key={step.stepKey}
+              data-step-key={step.stepKey}
+              data-step-status={step.status}
+              aria-busy={stepSaving}
               className={[
                 'overflow-hidden rounded-lg border transition-shadow',
                 isFocused
@@ -762,6 +763,7 @@ function KeyActionsList(props: {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${chipClass}`}>{LIFECYCLE_LABEL[step.status] || step.status}</span>
+                  {stepSaving ? <Loader2 aria-label="Syncing in background" className="h-3.5 w-3.5 animate-spin text-gray-400" /> : null}
                 </div>
 
               </div>
@@ -777,14 +779,14 @@ function KeyActionsList(props: {
                 </div>
                 <div>
                   <span className="font-medium text-gray-500 dark:text-gray-400">Timeliness:</span>{' '}
-                  <span className={step.carriedWork?.colorBasis === 'percentage-bands' ? `inline-flex rounded-full border px-2 py-0.5 ${getUrgencyClass(getKeyActionDeadlineClock(step).color)}` : ''}>
+                  <span className={step.carriedWork?.colorBasis === 'percentage-bands' ? `inline-flex rounded-full border px-2 py-0.5 ${getUrgencyClass(deadlineClock.color)}` : ''}>
                     {step.timelinessScore == null ? DASH : `${step.timelinessScore}%`}
                   </span>
                 </div>
                 <div>
                   <span className="font-medium text-gray-500 dark:text-gray-400">Deadline result:</span>{' '}
-                  <span className={`inline-flex rounded-full border px-2 py-0.5 ${getUrgencyClass(getKeyActionDeadlineClock(step).color)}`}>
-                    {getKeyActionDeadlineClock(step).countdown}
+                  <span className={`inline-flex rounded-full border px-2 py-0.5 ${getUrgencyClass(deadlineClock.color)}`}>
+                    {deadlineClock.countdown}
                   </span>
                 </div>
                 {step.carriedWork?.submittedAt ? (
@@ -831,7 +833,7 @@ function KeyActionsList(props: {
                       title="Send the completed work to the Reviewer"
                       className="case-management-action case-management-action--review"
                     >
-                      <Send className="h-3.5 w-3.5" /> {stepSaving ? 'Saving…' : 'Send to Reviewer'}
+                      <Send className="h-3.5 w-3.5" /> Send to Reviewer
                     </button>
                   )}
                   {canRequestApproval(step) && (
@@ -841,7 +843,7 @@ function KeyActionsList(props: {
                       disabled={stepBusy}
                       className="case-management-action case-management-action--forward"
                     >
-                      <ClipboardCheck className="h-4 w-4" /> {stepSaving ? 'Saving…' : 'Complete Review & Send to Approver'}
+                      <ClipboardCheck className="h-4 w-4" /> Complete Review & Send to Approver
                     </button>
                   )}
                   {canApprove(step) && (
@@ -851,7 +853,7 @@ function KeyActionsList(props: {
                       disabled={stepBusy}
                       className="case-management-action case-management-action--approve"
                     >
-                      <Stamp className="h-4 w-4" /> {stepSaving ? 'Saving…' : step.status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete'}
+                      <Stamp className="h-4 w-4" /> {step.status === 'Completed' ? 'Approve / Sign Off' : 'Approve & Complete'}
                     </button>
                   )}
                   {(canRequestApproval(step) || canApprove(step)) && (

@@ -27,7 +27,12 @@ export const createNotification = async (payload: {
   fundId?: string;
   expenseId?: string;
 }, options?: { session?: mongoose.ClientSession; deferEmailQueue?: boolean }) => {
-  if (payload.dedupeKey) {
+  const atomicDeferred = Boolean(payload.dedupeKey && options?.deferEmailQueue && !options?.session &&
+    payload.type && payload.title && payload.message &&
+    (!payload.severity || ['info', 'warning', 'critical'].includes(payload.severity)) &&
+    [...(payload.audienceUserIds || []), ...(payload.initiallyReadBy || []), payload.caseId, payload.taskId, payload.eventId, payload.fundId, payload.expenseId]
+      .filter(Boolean).every(id => mongoose.isValidObjectId(id)));
+  if (payload.dedupeKey && !atomicDeferred) {
     const existing = await Notification.findOne({ dedupeKey: payload.dedupeKey }).session(options?.session || null).lean();
     if (existing) {
       if (!options?.session && !options?.deferEmailQueue) await queueNotificationEmail(existing).catch(error => console.error('[notifications] queue failed', String(existing._id), error?.name));
@@ -59,7 +64,17 @@ export const createNotification = async (payload: {
   if (payload.expenseId) notificationPayload.expenseId = new mongoose.Types.ObjectId(payload.expenseId);
 
   let doc: any;
-  try { doc = await new Notification(notificationPayload).save(options?.session ? { session: options.session } : {}); }
+  try {
+    if (atomicDeferred) {
+      // One atomic durable-outbox write. A retry must not reset a notification
+      // already read/opened/resolved or queue its email again.
+      await new Notification(notificationPayload).validate();
+      const now = new Date();
+      doc = await Notification.findOneAndUpdate({ dedupeKey: payload.dedupeKey! },
+        { $setOnInsert: { ...notificationPayload, createdAt: now, updatedAt: now } },
+        { upsert: true, returnDocument: 'after', runValidators: true, timestamps: false }).lean();
+    } else doc = await new Notification(notificationPayload).save(options?.session ? { session: options.session } : {});
+  }
   catch (error: any) {
     if (error.code !== 11000 || !payload.dedupeKey) throw error;
     doc = await Notification.findOne({ eventKey: payload.dedupeKey });

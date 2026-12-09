@@ -157,6 +157,7 @@ export const getCaseEarnedFees = async (caseId: string): Promise<CaseEarnedFees>
 export const completeWorkflowStep = async (caseId: string, stepKey: string): Promise<WorkflowInstance> => {
   const res = await fetch(`${API_URL}/workflows/cases/${caseId}/steps/${stepKey}/complete`, {
     method: 'POST',
+    keepalive: true,
     headers: { Authorization: `Bearer ${getToken()}` },
   });
   if (!res.ok) throw new Error((await res.json()).message || 'Failed to complete step');
@@ -166,6 +167,7 @@ export const completeWorkflowStep = async (caseId: string, stepKey: string): Pro
 export const reopenWorkflowStep = async (caseId: string, stepKey: string): Promise<WorkflowInstance> => {
   const res = await fetch(`${API_URL}/workflows/cases/${caseId}/steps/${stepKey}/reopen`, {
     method: 'POST',
+    keepalive: true,
     headers: { Authorization: `Bearer ${getToken()}` },
   });
   if (!res.ok) throw new Error((await res.json()).message || 'Failed to reopen step');

@@ -9,6 +9,7 @@ const EmailDeliverySchema = new Schema({
   preparedNotificationIds: { type: [Schema.Types.ObjectId], ref: 'Notification', default: undefined },
   reminderGroup: { caseId: { type: Schema.Types.ObjectId, ref: 'Case' }, deadlineAt: String, batch: String },
   intakeLinkId: { type: Schema.Types.ObjectId, ref: 'ClientIntakeLink', index: true },
+  workflowCompletion: { caseId: { type: Schema.Types.ObjectId, ref: 'Case' }, stepKey: String, approvedAt: Date },
   userId: { type: Schema.Types.ObjectId, ref: 'User' },
   to: { type: String, required: true },
   category: { type: String, required: true },

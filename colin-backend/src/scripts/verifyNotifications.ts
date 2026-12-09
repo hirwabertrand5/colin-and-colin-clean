@@ -23,7 +23,7 @@ import Expense from '../models/pettyCashExpenseModel';
 import Retainer from '../models/retainerModel';
 import Prospect from '../models/prospectModel';
 import { createNotification } from '../services/notifyService';
-import { processEmailDeliveries, applyEmailWebhooks } from '../services/emailDeliveryService';
+import { processEmailDeliveries, applyEmailWebhooks, queueWorkflowCompletionEmail } from '../services/emailDeliveryService';
 import { getEmailConfiguration } from '../services/emailResendService';
 import { buildNotificationEmail, absoluteAppLink } from '../services/notificationTemplateService';
 import { eventDateTime } from '../utils/notificationTime';
@@ -187,6 +187,47 @@ async function main() {
     assert.equal(await Notification.countDocuments({ dedupeKey: 'concurrent' }), 1);
     let n: any = await Notification.findOne({ dedupeKey: 'concurrent' });
     assert.equal(await Delivery.countDocuments({ notificationId: n._id }), 1); pass('Concurrent scans create one in-app alert and one email per recipient');
+    const deferredPayload = { type: 'TASK_ASSIGNED', title: 'Deferred handoff', message: 'Durable workflow handoff',
+      audienceUserIds: [String(owner._id)], dedupeKey: 'concurrent-deferred' };
+    await Promise.all(Array.from({ length: 8 }, () => createNotification(deferredPayload, { deferEmailQueue: true })));
+    const deferred: any = await Notification.findOne({ dedupeKey: deferredPayload.dedupeKey }).lean();
+    assert.equal(await Notification.countDocuments({ dedupeKey: deferredPayload.dedupeKey }), 1);
+    assert.equal(await Delivery.countDocuments({ notificationId: deferred._id }), 0, 'The request persists the durable outbox without waiting for email');
+    await processEmailDeliveries(new Date(), 100);
+    assert.equal(await Delivery.countDocuments({ notificationId: deferred._id, status: 'sent' }), 1, 'The worker still sends deferred email');
+    await Notification.updateOne({ _id: deferred._id }, { $set: { isReadBy: [owner._id], isOpenedBy: [owner._id], resolvedAt: new Date() } });
+    const handled = await Notification.findById(deferred._id).lean();
+    const sendsBeforeRetry = sends.length;
+    await createNotification(deferredPayload, { deferEmailQueue: true });
+    assert.deepEqual(await Notification.findById(deferred._id).lean(), handled, 'Retries preserve read/opened history and the original outbox state');
+    await processEmailDeliveries(new Date(), 100);
+    assert.equal(sends.length, sendsBeforeRetry, 'A handled duplicate cannot send email twice');
+    pass('Concurrent deferred handoffs persist once, deliver email and preserve handled history on retry');
+    const completionMatter = await Case.create({ caseNo: 'NOTIFY-CLIENT-COMPLETE', parties: 'Synthetic client completion',
+      caseType: 'Transactional Cases', assignedTo: owner.name, caseAssignments: { initiator: owner.name, reviewer: reviewer.name, signerApprover: director.name },
+      clientContacts: [{ name: 'Synthetic Client', email: 'client@test.invalid' }] });
+    const completionKey = 'VOT_12_OWNERSHIP_TRANSFER_APPROVAL';
+    const completionWorkflow = await Workflow.create({ caseId: completionMatter._id, templateId: new mongoose.Types.ObjectId(),
+      steps: [{ stepKey: completionKey, title: 'Synthetic ownership transfer', stageKey: 'work', order: 1, status: 'Awaiting Approval', doneAt: new Date(), reviewedAt: new Date() }] });
+    process.env.NOTIFICATION_EMAIL_ENABLED = 'false';
+    const sendsBeforeCompletion = sends.length;
+    await ok(director, `/case-management/cases/${completionMatter._id}/approve`, { stepKey: completionKey });
+    assert.equal(sends.length, sendsBeforeCompletion, 'Final approval never contacts the email provider');
+    const clientDelivery: any = await Delivery.findOne({ category: 'workflowCompletion', 'workflowCompletion.caseId': completionMatter._id });
+    assert(clientDelivery && clientDelivery.status === 'pending', 'The client completion email is durable before approval returns');
+    await processEmailDeliveries(new Date(), 100);
+    assert.equal((await Delivery.findById(clientDelivery._id))?.status, 'sent', 'Transactional client mail is independent of the staff notification rollout');
+    const clientSends = sends.filter(send => send.body.to.includes('client@test.invalid')).length;
+    const approvedStep: any = (await Workflow.findById(completionWorkflow._id))!.steps[0];
+    await queueWorkflowCompletionEmail(String(completionMatter._id), completionKey, approvedStep.approvedAt!, ['client@test.invalid'], clientDelivery.subject, clientDelivery.html);
+    await processEmailDeliveries(new Date(), 100);
+    assert.equal(sends.filter(send => send.body.to.includes('client@test.invalid')).length, clientSends, 'A duplicate completion cannot resend client mail');
+    await queueWorkflowCompletionEmail(String(completionMatter._id), completionKey, approvedStep.approvedAt!, ['stale-client@test.invalid'], clientDelivery.subject, clientDelivery.html);
+    await Workflow.collection.updateOne({ _id: completionWorkflow._id }, { $set: { 'steps.0.status': 'In Progress' }, $unset: { 'steps.0.approvedAt': 1 } });
+    await processEmailDeliveries(new Date(), 100);
+    assert.equal((await Delivery.findOne({ to: 'stale-client@test.invalid' }))?.status, 'suppressed', 'Reopened work cannot send stale completion mail');
+    process.env.NOTIFICATION_EMAIL_ENABLED = 'true';
+    pass('Ownership-transfer approval queues client mail without provider latency; workers retain transactional delivery, deduplication and stale-work checks');
     await createNotification({ type: 'TASK_ASSIGNED', title: 'Audience overlap', message: 'Test', audienceUserIds: [String(director._id)], audienceRoles: ['managing_director'], dedupeKey: 'overlap' });
     n = await Notification.findOne({ dedupeKey: 'overlap' }); assert.equal(await Delivery.countDocuments({ notificationId: n._id }), 1); pass('Overlapping role/user audiences are deduplicated');
     await processEmailDeliveries(new Date(), 100);

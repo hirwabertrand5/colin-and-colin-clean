@@ -1,16 +1,38 @@
 import { ClientSession, Model, Types } from 'mongoose';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import User from '../models/userModel';
 
 export const AUDIT_RETENTION_LIMIT = 20;
 const normalizedName = (value: unknown) => String(value || '').trim().toLowerCase();
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Scope identity reuse to one validated batch; never cache users across requests
+// or transaction retries. Model validation and retention hooks still run.
+const batchActors = new AsyncLocalStorage<{ byName: Map<string, Types.ObjectId | null>; complete: boolean }>();
+export const withAuditActorCache = <T>(operation: () => Promise<T>, users?: Array<{ _id: unknown; name?: unknown }>) => {
+  const byName = new Map<string, Types.ObjectId | null>();
+  for (const user of users || []) {
+    const name = normalizedName(user.name);
+    if (name) byName.set(name, byName.has(name) ? null : user._id as Types.ObjectId);
+  }
+  return batchActors.run({ byName, complete: users !== undefined }, operation);
+};
+
 /** Stable user IDs keep the same retention bucket after an account is renamed. */
 export async function assignAuditActor(record: any, session: ClientSession | null = null) {
   if (!record.actorUserId) {
-    const matches = await User.find({ name: new RegExp(`^\\s*${escaped(String(record.actorName || '').trim())}\\s*$`, 'i') })
-      .select('_id').limit(2).session(session).lean();
-    if (matches.length === 1) record.actorUserId = matches[0]!._id;
+    const name = normalizedName(record.actorName);
+    const cache = batchActors.getStore();
+    if (cache && (cache.complete || cache.byName.has(name))) {
+      const id = cache.byName.get(name);
+      if (id) record.actorUserId = id;
+    } else {
+      const matches = await User.find({ name: new RegExp(`^\\s*${escaped(String(record.actorName || '').trim())}\\s*$`, 'i') })
+        .select('_id').limit(2).session(session).lean();
+      const id = matches.length === 1 ? matches[0]!._id : null;
+      if (id) record.actorUserId = id;
+      cache?.byName.set(name, id);
+    }
   }
   record.actorKey = record.actorUserId ? `user:${record.actorUserId}` : `name:${normalizedName(record.actorName)}`;
 }

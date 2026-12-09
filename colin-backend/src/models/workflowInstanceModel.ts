@@ -469,19 +469,20 @@ WorkflowInstanceSchema.post('save', async function (instance) {
     'keyActionKeys.0': { $exists: true },
   };
   const signedOffKeys = instance.steps.filter(step => step.status === 'Completed' && (step.approvedAt || step.completionBasis !== 'review')).map(step => step.stepKey);
+  const updates: any[] = [];
   for (const group of [
     { caseRole: { $in: ['Initiator', 'Reviewer'] }, keys: completedKeys },
     { caseRole: 'Signer/Approver', keys: signedOffKeys },
   ]) {
-    await TaskModel.updateMany(
-      { ...submitted, caseRole: group.caseRole, status: 'Awaiting Review', keyActionKeys: { $not: { $elemMatch: { $nin: group.keys } } } },
-      { $set: { status: 'Completed', completedAt: new Date() } }, options
-    );
-    await TaskModel.updateMany(
-      { ...submitted, caseRole: group.caseRole, status: 'Completed', keyActionKeys: { $elemMatch: { $nin: group.keys } } },
-      { $set: { status: 'Awaiting Review' }, $unset: { completedAt: 1 } }, options
-    );
+    updates.push({ updateMany: {
+      filter: { ...submitted, caseRole: group.caseRole, status: 'Awaiting Review', keyActionKeys: { $not: { $elemMatch: { $nin: group.keys } } } },
+      update: { $set: { status: 'Completed', completedAt: new Date() } },
+    } }, { updateMany: {
+      filter: { ...submitted, caseRole: group.caseRole, status: 'Completed', keyActionKeys: { $elemMatch: { $nin: group.keys } } },
+      update: { $set: { status: 'Awaiting Review' }, $unset: { completedAt: 1 } },
+    } });
   }
+  await TaskModel.bulkWrite(updates, { ...options, ordered: true });
 });
 
 export default mongoose.model<IWorkflowInstance>('WorkflowInstance', WorkflowInstanceSchema);

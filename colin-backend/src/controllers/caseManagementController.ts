@@ -7,7 +7,9 @@ import WorkflowTemplate from '../models/workflowTemplateModel';
 import Task from '../models/taskModel';
 import Invoice from '../models/invoiceModel';
 import User from '../models/userModel';
-import { writeAudit } from '../services/auditService';
+import Ledger from '../models/staffEarningsLedgerModel';
+import { primeActivityRateCapture } from '../utils/activityRateContext';
+import { writeAudit, writeAudits } from '../services/auditService';
 import { createNotification, notifyUsersById } from '../services/notifyService';
 import {
   computeCaseEarnedFees,
@@ -214,11 +216,13 @@ const loadCaseManagementContext = async (req: AuthRequest) => {
     { $lookup: { from: Invoice.collection.name, localField: '_id', foreignField: 'caseId',
       pipeline: [{ $match: { status: 'Paid' } }, { $project: { amount: 1 } }], as: '_managementInvoices' } },
     { $lookup: { from: User.collection.name,
-      pipeline: [{ $project: { name: 1, email: 1, role: 1, tpaHistory: 1 } }], as: '_managementUsers' } },
+      pipeline: [{ $project: { name: 1, email: 1, role: 1, tpaHistory: 1, isActive: 1 } }], as: '_managementUsers' } },
+    { $lookup: { from: Ledger.collection.name, localField: '_id', foreignField: 'caseId',
+      pipeline: [{ $project: { staffKey: 1, assignmentRole: 1, keyActionKey: 1, tpaPercent: 1 } }], as: '_managementRates' } },
   ]);
   if (!record) return { error: null as any, caseDoc: null as any };
   const { _managementWorkflows: workflows, _managementTemplates: templates, _managementTasks: tasks,
-    _managementInvoices: paidInvoices, _managementUsers: users, ...matter } = record;
+    _managementInvoices: paidInvoices, _managementUsers: users, _managementRates: stored, ...matter } = record;
   const caseDoc = Case.hydrate(matter);
   const inst = workflows[0] ? WorkflowInstance.hydrate(workflows[0]) : null;
   let template = templates[0] || null;
@@ -233,6 +237,7 @@ const loadCaseManagementContext = async (req: AuthRequest) => {
     } catch {
       // A reconciliation failure must never block Case Management.
     }
+    primeActivityRateCapture(inst, { matter, users, stored, previous: workflows[0] });
   }
 
   const collectedAmount = (paidInvoices || []).reduce(
@@ -364,18 +369,20 @@ export const requestApproval = async (req: AuthRequest, res: Response) => {
 
     step.status = 'Awaiting Approval';
     step.reviewedAt = new Date();
-    if (!await completeReviewedStepsForCase(actorFromReq(req), ctx.caseDoc, ctx.inst, ctx.template)) await ctx.inst.save();
+    const auditEntries: Array<Parameters<typeof writeAudit>[0]> = [];
+    if (!await completeReviewedStepsForCase(actorFromReq(req), ctx.caseDoc, ctx.inst, ctx.template, auditEntries)) await ctx.inst.save();
 
     const workflowId = String(ctx.inst._id);
     const actor = actorFromReq(req);
-    const sideEffects: Promise<unknown>[] = [writeAudit({
+    auditEntries.push({
       caseId: String(ctx.caseDoc._id),
       actorName: actor.actorName,
       ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
       action: 'CASE_MANAGEMENT_REQUESTED_APPROVAL',
       message: 'Requested approval of reviewed work',
       detail: `${stepKey} • ${step.title || ''}`,
-    })];
+    });
+    const sideEffects: Promise<unknown>[] = [writeAudits(auditEntries)];
 
     const assignments = getCaseAssignments(ctx.caseDoc);
     if (assignments.approver) sideEffects.push((async () => {
@@ -431,7 +438,7 @@ export const approveStep = async (req: AuthRequest, res: Response) => {
     }
 
     const actor = actorFromReq(req);
-    await completeStepForCase(actor, ctx.caseDoc, ctx.inst, stepKey, { finalApproval: true, template: ctx.template || null });
+    await completeStepForCase(actor, ctx.caseDoc, ctx.inst, stepKey, { finalApproval: true, template: ctx.template || null, notificationUsers: ctx.users });
 
     const state = await buildCaseManagementState({ ...ctx, req });
     return res.json(state);

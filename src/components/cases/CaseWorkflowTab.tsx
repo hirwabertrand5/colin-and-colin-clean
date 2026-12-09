@@ -27,6 +27,7 @@ import {
   toDateTimeLocalValue,
 } from '../../utils/workflowDeadline';
 import { orderWorkflowSteps } from '../../utils/workflowOrder';
+import { formatWorkflowMoney as formatMoney } from '../../utils/workflowFormat';
 
 type Props = {
   caseId: string;
@@ -38,15 +39,6 @@ type Props = {
   currentUserEmail?: string;
   /** Kept for backwards-compatible callers; ticking stays in the Overview. */
   onOpenCaseManagement?: (stepKey?: string) => void;
-};
-
-const formatMoney = (amount: number | null | undefined, currency?: string) => {
-  if (amount === null || amount === undefined || !Number.isFinite(Number(amount))) return '_';
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: String(currency || 'RWF'),
-    maximumFractionDigits: 0,
-  }).format(Number(amount));
 };
 
 export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleActions, canUpload, onWorkflowChanged, currentUserName, currentUserEmail, onOpenCaseManagement }: Props) {
@@ -94,6 +86,13 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
     failed: message => setErr(message),
   });
   if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
+
+  useEffect(() => {
+    if (!pendingKeys.size && !busyKey) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [pendingKeys.size, busyKey]);
 
   const load = async () => {
     const request = ++workflowRequest.current;
@@ -163,8 +162,12 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
     // Never fall back to the raw stage key (e.g. "BR2_INTAKE_KYC") in the UI.
     return stageMetaByKey.get(String(step.stageKey || ''))?.title || 'Stage';
   };
-  const keyActionValueOf = (stepKey: string) =>
-    earned?.keyActions?.find((action) => String(action.key) === String(stepKey));
+  const keyActionValues = useMemo(() => {
+    const values = new Map<string, NonNullable<CaseEarnedFees['keyActions']>[number]>();
+    for (const action of earned?.keyActions || []) if (!values.has(String(action.key))) values.set(String(action.key), action);
+    return values;
+  }, [earned?.keyActions]);
+  const keyActionValueOf = (stepKey: string) => keyActionValues.get(String(stepKey));
 
   useEffect(() => {
     if (!mutationQueue.current) mutationQueue.current = createMutationQueue();
@@ -509,7 +512,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   return (
     <div className="space-y-4">
       {err && <div role="alert" className="py-4 text-red-700 bg-red-50 border border-red-100 rounded px-4">{err}</div>}
-      {pendingKeys.size > 0 && <div role="status" aria-live="polite" className="text-xs text-blue-700 dark:text-blue-300">Saving {pendingKeys.size === 1 ? 'change' : `${pendingKeys.size} changes`}…</div>}
+      {pendingKeys.size > 0 && <div role="status" aria-live="polite" className="text-xs text-gray-500 dark:text-gray-400">Syncing {pendingKeys.size === 1 ? 'change' : `${pendingKeys.size} changes`} in background…</div>}
       {/* Earned fees — contract value × workflow completion, productivity formula (TPA × timeliness × quality) */}
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5">
         <div className="flex items-center justify-between mb-3">

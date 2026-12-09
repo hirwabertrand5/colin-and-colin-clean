@@ -1,18 +1,18 @@
-import mongoose from 'mongoose';
 import * as dns from 'dns';
+import { configureMongoDns, connectMongoWithRetry, describeMongoConnectionError } from './mongoConnection';
 
 const connectDB = async () => {
   try {
-    // Force known DNS servers as a fallback when the system resolver refuses SRV queries
-    dns.setServers(['8.8.8.8', '1.1.1.1']);
+    // Keep the existing public DNS default, while supporting VPN-managed DNS.
+    configureMongoDns();
     console.log('Using DNS servers:', dns.getServers());
 
-    // Workflow histories repeat many titles and field names. Negotiate built-in
-    // wire compression so report reads do not transfer those strings verbatim.
-    await mongoose.connect(process.env.MONGO_URI!, { compressors: ['zlib'], zlibCompressionLevel: 3 });
+    await connectMongoWithRetry(process.env.MONGO_URI);
     console.log('MongoDB connected');
   } catch (err) {
-    console.error('MongoDB connection error:', err);
+    const failure = describeMongoConnectionError(err);
+    console.error(`[MongoDB] ${failure.summary}`);
+    console.error(`[MongoDB] ${failure.hint}`);
     process.exit(1);
   }
 };
