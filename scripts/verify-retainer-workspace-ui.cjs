@@ -7,7 +7,8 @@ const express = require('../colin-backend/node_modules/express');
 const { chromium } = require('../colin-backend/node_modules/playwright');
 
 async function main() {
-  const root = path.resolve(__dirname, '..'), output = path.join(root, 'node_modules/.cache/retainer-workspace');
+  const role = process.argv[2] || 'managing_partner';
+  const root = path.resolve(__dirname, '..'), output = path.join(root, 'node_modules/.cache/retainer-workspace', role);
   fs.mkdirSync(output, { recursive: true });
   const app = express(); app.use(express.static(path.join(root, 'build'))); app.use((_req, res) => res.sendFile(path.join(root, 'build/index.html')));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -30,7 +31,7 @@ async function main() {
     browser = await chromium.launch({ channel: 'msedge', headless: true });
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => { localStorage.setItem('token', 'local-test'); localStorage.setItem('user', JSON.stringify({ id: '111111111111111111111111', name: 'Managing Partner', email: 'test@retainer.invalid', role: 'managing_partner' })); });
+    await page.addInitScript(role => { localStorage.setItem('token', 'local-test'); localStorage.setItem('user', JSON.stringify({ id: '111111111111111111111111', name: 'Retainer Manager', email: 'test@retainer.invalid', role })); }, role);
     await page.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url());
       if (!url.pathname.includes('/api/')) return url.origin === origin ? route.continue() : route.abort();
@@ -58,6 +59,13 @@ async function main() {
       if (endpoint.endsWith('unread-count')) return send({ unread: 0 });
       return send([]);
     });
+    await page.goto(origin + '/billing/retainers');
+    await page.getByRole('heading', { name: 'Retainer portfolio', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/matters/retainers', 'Legacy retainer link redirects to the portfolio');
+    const mattersMenu = page.locator('.app-shell-nav button[data-menu-path="/matters"]');
+    if (await mattersMenu.getAttribute('aria-expanded') === 'false') await mattersMenu.click();
+    await page.locator('.app-shell-nav').getByRole('link', { name: 'Retainers', exact: true }).click();
+    assert(await page.getByRole('button', { name: 'New retainer', exact: true }).isVisible());
     await page.goto(origin + '/matters/retainers/' + id);
     const fee = page.getByRole('region', { name: 'Fixed monthly retainer fee', exact: true });
     await fee.getByText('RWF 1,000,000', { exact: true }).waitFor();
@@ -164,7 +172,7 @@ async function main() {
     const payload = requests.find(request => request.endpoint === 'retainers' && request.method === 'POST').body;
     assert.equal(payload.billingModel, 'monthly'); assert(!Object.hasOwn(payload, 'responsiblePartner'));
     assert.deepEqual(errors, []);
-    console.log('PASS: fixed fee prominence, department totals, staff names/earnings/scores, original role table, pending fees, search/filter, fee edits, form errors, link/unlink refresh, exact form fields, create redirect, mobile layout and dark mode.');
+    console.log(`PASS (${role}): retainer navigation and legacy redirect, fixed fee prominence, department totals, staff names/earnings/scores, original role table, pending fees, search/filter, fee edits, form errors, link/unlink refresh, exact form fields, create redirect, mobile layout and dark mode.`);
   } catch (error) { if (page) await page.screenshot({ path: path.join(output, 'failure.png'), fullPage: true }).catch(() => {}); throw error; }
   finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }

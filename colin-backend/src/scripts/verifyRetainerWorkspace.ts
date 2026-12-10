@@ -27,6 +27,7 @@ async function main() {
     await mongoose.connect(database.getUri(), { dbName: 'retainer_workspace_verification' });
     await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
     const partner = await User.create({ name: 'Partner', email: 'partner@retainer.invalid', role: 'managing_partner', passwordHash: 'test' });
+    const executiveAssistant = await User.create({ name: 'Executive Assistant', email: 'assistant@retainer.invalid', role: 'executive_assistant', passwordHash: 'test' });
     const alice = await User.create({ name: 'Alice', email: 'alice@retainer.invalid', role: 'associate', passwordHash: 'test' });
     const bob = await User.create({ name: 'Bob', email: 'bob@retainer.invalid', role: 'senior_associate', passwordHash: 'test' });
     const app = express(); app.use(express.json()); app.use('/retainers', retainerRoutes);
@@ -35,7 +36,7 @@ async function main() {
     const origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
     const request = async (url: string, body?: object, method?: string, actor = partner) => {
       const response = await fetch(origin + url, { method: method || (body ? 'POST' : 'GET'), headers: { Authorization: 'Bearer ' + jwt.sign({ id: String(actor._id) }, process.env.JWT_SECRET!), 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
-      return { status: response.status, data: await response.json() as any };
+      return { status: response.status, data: response.status === 204 ? null : await response.json() as any };
     };
     const get = async (url: string) => { const result = await request(url); assert.equal(result.status, 200, result.data.message); return result.data; };
     const payload = { name: 'Annual legal services', clientName: 'Client Ltd', billingModel: 'monthly', status: 'Active', startDate: '2020-01-01', endDate: '2030-12-31', renewalDate: '2027-12-01', monthlyFee: 1000000, billingDay: 14, scope: 'Advice and disputes', notes: 'Quarterly review' };
@@ -89,7 +90,28 @@ async function main() {
     assert.equal((await get('/retainers/' + id + '/cases')).summary.caseCount, 5);
     const unlinked = await request('/retainers/cases/' + other._id + '/link', {}); assert.equal(unlinked.status, 200);
     assert.equal((await get('/retainers/' + id + '/cases')).summary.caseCount, 4);
-    console.log('PASS: form fields persist, fee edits refresh, case/department totals reconcile, staff roles and scores match case workspaces, pending fees remain pending, refunded costs, permissions, and linking/unlinking.');
+    const assistantCreated = await request('/retainers', { ...payload, name: 'Assistant agreement' }, 'POST', executiveAssistant);
+    assert.equal(assistantCreated.status, 201, assistantCreated.data.message);
+    const assistantId = assistantCreated.data._id;
+    for (const url of ['/retainers', '/retainers/active', '/retainers/' + assistantId, '/retainers/' + id + '/cases', '/retainers/' + id + '/activity']) {
+      const result = await request(url, undefined, 'GET', executiveAssistant);
+      assert.equal(result.status, 200, 'Executive Assistant can read ' + url);
+    }
+    assert.equal((await request('/retainers/' + assistantId, { monthlyFee: 1500000 }, 'PUT', executiveAssistant)).status, 200);
+    assert.equal((await get('/retainers/' + assistantId)).monthlyFee, 1500000);
+    assert.equal((await request('/retainers/cases/' + other._id + '/link', { retainerId: assistantId }, 'POST', executiveAssistant)).status, 200);
+    assert.equal((await get('/retainers/' + assistantId + '/cases')).summary.caseCount, 1);
+    assert.equal((await request('/retainers/cases/' + other._id + '/link', {}, 'POST', executiveAssistant)).status, 200);
+    for (const [url, method, body] of [
+      ['/retainers', 'GET', undefined], ['/retainers', 'POST', payload],
+      ['/retainers/' + assistantId, 'GET', undefined], ['/retainers/' + assistantId, 'PUT', { monthlyFee: 1 }],
+      ['/retainers/' + assistantId, 'DELETE', undefined], ['/retainers/' + assistantId + '/activity', 'GET', undefined],
+      ['/retainers/cases/' + other._id + '/link', 'POST', { retainerId: assistantId }],
+    ] as const) {
+      assert.equal((await request(url, body, method, alice)).status, 403, 'Associate cannot manage retainers: ' + method + ' ' + url);
+    }
+    assert.equal((await request('/retainers/' + assistantId, undefined, 'DELETE', executiveAssistant)).status, 204);
+    console.log('PASS: form fields persist, fee edits refresh, case/department totals reconcile, staff roles and scores match case workspaces, pending fees remain pending, refunded costs, Executive Assistant retainer management, associate permissions, and linking/unlinking.');
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve) => server!.close(() => resolve())); }
     await mongoose.disconnect(); await database.stop();

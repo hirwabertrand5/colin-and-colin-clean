@@ -317,11 +317,15 @@ function StaffApp() {
                   {/* Billing */}
                   <Route path="/billing" element={isManagementDashboardRole ? <Navigate to="/billing/finance/financial-dashboard" replace /> : <BillingDashboard userRole={user.role} />} />
                   <Route path="/billing/invoices" element={<InvoiceManagement userRole={user.role} />} />
-                  {isManagementDashboardRole && (
+                  {(isManagementDashboardRole || isExec) && (
                     <>
                       <Route path="/matters/retainers/:retainerId" element={<RetainerDetail />} />
                       <Route path="/matters/retainers" element={<RetainerManagement />} />
                       <Route path="/billing/retainers" element={<Navigate to="/matters/retainers" replace />} />
+                    </>
+                  )}
+                  {isManagementDashboardRole && (
+                    <>
                       <Route path="/billing/finance/financial-dashboard" element={<BillingFinancePage view="financial-dashboard" userRole={user.role} />} />
                       <Route path="/billing/finance/invoicing" element={<BillingFinancePage view="invoicing" userRole={user.role} />} />
                       <Route path="/billing/finance/collections" element={<BillingFinancePage view="collections" userRole={user.role} />} />

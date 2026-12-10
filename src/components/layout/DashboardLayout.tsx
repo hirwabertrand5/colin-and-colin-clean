@@ -134,6 +134,7 @@ function DashboardShell({ user, onLogout, children }: DashboardLayoutProps) {
         { name: 'Temporarily Closed', href: '/matters/temporarily-closed', icon: Clock3 },
         { name: 'Closed Matters', href: '/matters/closed', icon: FolderTree },
         { name: 'Independent Tasks', href: '/matters/independent-tasks', icon: CheckSquare },
+        { name: 'Retainers', href: '/matters/retainers', icon: HandCoins, roles: ['executive_assistant'] },
       ],
     },
     { name: 'Task Management', href: '/tasks', icon: CheckSquare },
@@ -426,7 +427,7 @@ function DashboardShell({ user, onLogout, children }: DashboardLayoutProps) {
             <div className="space-y-1">
               {navigation.filter(item => (!managementRoles.includes(user.role) || item.name === 'Dashboard') && hasAccess(item)).map((item) => {
                 const Icon = item.icon;
-                const submenu = item.submenu ?? [];
+                const submenu = item.submenu?.filter(hasAccess) ?? [];
                 const hasSubmenu = submenu.length > 0;
                 const isExpanded = expandedMenu === item.name;
                 const isSubmenuActive = hasSubmenu && submenu.some(sub => isPathActive(sub.href, !!sub.exact));
