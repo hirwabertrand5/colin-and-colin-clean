@@ -28,6 +28,7 @@ import { computeCompletedPercentFromInstance } from '../utils/workflowPercentage
 import { buildYearlySequence } from '../utils/counter';
 import { isPublicYellowCase } from '../utils/caseVisibility';
 import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
+import { canAmendMatterDeadlines } from '../utils/deadlineAmendmentPolicy';
 import {
   buildCaseAssignedToDisplay,
   caseMatchesAssigneeCanonical,
@@ -1183,6 +1184,10 @@ export const updateCase = async (req: AuthRequest, res: Response) => {
       ? new Date((req.body as any).workflowStartDate).toISOString().slice(0, 10)
       : '';
     const didChangeStartDate = Boolean(nextStart && nextStart !== beforeStart);
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'workflowStartDate') && beforeTemplateId && !canAmendMatterDeadlines(req.user?.role) &&
+      +new Date(resolveDeadlineDateTime(req.body.workflowStartDate) || 0) !== +new Date(resolveDeadlineDateTime(before.workflowStartDate) || 0)) {
+      return res.status(403).json({ message: 'Only the Managing Director, Managing Partner and Executive Assistant can reschedule an existing matter. Request a Key Action extension instead.' });
+    }
     const isCompletedMatter =
       String(before.status || '').trim().toLowerCase() === 'closed' ||
       String(before.workflowProgress?.status || '').trim() === 'Completed';

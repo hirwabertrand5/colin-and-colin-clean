@@ -4,6 +4,7 @@ import Notification from '../models/notificationModel';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { resolveHandledNotifications } from '../services/notificationResolutionService';
 import { notificationAudience, unreadNotificationQuery } from '../services/notificationQueries';
+import { DEADLINE_EXTENSION_TYPES } from '../utils/deadlineAmendmentPolicy';
 
 export const listMyNotifications = async (req: AuthRequest, res: Response) => {
   try {
@@ -28,6 +29,7 @@ export const listMyNotifications = async (req: AuthRequest, res: Response) => {
 
     if (filter && filter !== 'all' && filter !== 'unread') {
       const groups: Record<string, string[]> = {
+        DEADLINE_EXTENSION_REQUESTED: DEADLINE_EXTENSION_TYPES,
         TASK_APPROVAL_REQUESTED: ['TASK_APPROVAL_REQUESTED', 'CASE_MANAGEMENT_REVIEW_REQUESTED', 'CASE_MANAGEMENT_APPROVAL_REQUESTED'],
         PETTY_CASH_EXPENSE: ['PETTY_CASH_EXPENSE', 'PETTY_CASH_REFUND'],
       };

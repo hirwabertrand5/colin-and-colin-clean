@@ -28,6 +28,8 @@ import {
 } from '../../utils/workflowDeadline';
 import { orderWorkflowSteps } from '../../utils/workflowOrder';
 import { formatWorkflowMoney as formatMoney } from '../../utils/workflowFormat';
+import { canAmendMatterDeadlines } from '../../services/deadlineExtensionService';
+import { DeadlineExtensionRequests, RequestDeadlineExtensionDialog, useDeadlineExtensions } from './DeadlineExtensionRequests';
 
 type Props = {
   caseId: string;
@@ -37,11 +39,15 @@ type Props = {
   onWorkflowChanged?: (workflow?: WorkflowInstance) => void | Promise<void>;
   currentUserName?: string;
   currentUserEmail?: string;
+  currentUserRole?: string;
+  currentUserId?: string;
+  matterName?: string;
+  caseNo?: string;
   /** Kept for backwards-compatible callers; ticking stays in the Overview. */
   onOpenCaseManagement?: (stepKey?: string) => void;
 };
 
-export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleActions, canUpload, onWorkflowChanged, currentUserName, currentUserEmail, onOpenCaseManagement }: Props) {
+export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleActions, canUpload, onWorkflowChanged, currentUserName, currentUserEmail, currentUserRole, currentUserId, matterName, caseNo, onOpenCaseManagement }: Props) {
   void canUpload;
   void canToggleActions;
   void onOpenCaseManagement;
@@ -55,7 +61,9 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   const earnedRequest = useRef(0);
   const workflowRequest = useRef(0);
 
-  const canAmendDeadlines = canCompleteSteps;
+  const canAmendDeadlines = canAmendMatterDeadlines(currentUserRole);
+  const extensions = useDeadlineExtensions(caseId, canCompleteSteps || canAmendDeadlines);
+  const [requestOpenFor, setRequestOpenFor] = useState('');
   const [amendOpenFor, setAmendOpenFor] = useState<string>('');
   const [amendDate, setAmendDate] = useState<string>('');
   const [amendReason, setAmendReason] = useState<string>('');
@@ -512,6 +520,13 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
   return (
     <div className="space-y-4">
       {err && <div role="alert" className="py-4 text-red-700 bg-red-50 border border-red-100 rounded px-4">{err}</div>}
+      <DeadlineExtensionRequests items={extensions.items} error={extensions.error} loading={extensions.loading} manager={canAmendDeadlines} userId={currentUserId || ''} disabled={Boolean(busyKey)} onRetry={() => void extensions.refresh()} onUpdated={extensions.update} onWorkflowChanged={updated => {
+        mutationQueue.current?.reset(updated); setWf(updated); notifyWorkflowChanged(updated); void extensions.refresh();
+      }} />
+      {requestOpenFor && wf.steps.some(step => step.stepKey === requestOpenFor) && <RequestDeadlineExtensionDialog
+        key={requestOpenFor} caseId={caseId} caseNo={caseNo || ''} matterName={matterName || ''}
+        step={wf.steps.find(step => step.stepKey === requestOpenFor)!} onClose={() => setRequestOpenFor('')}
+        onSent={item => { extensions.update(item); void extensions.refresh(); }} />}
       {pendingKeys.size > 0 && <div role="status" aria-live="polite" className="text-xs text-gray-500 dark:text-gray-400">Syncing {pendingKeys.size === 1 ? 'change' : `${pendingKeys.size} changes`} in background…</div>}
       {/* Earned fees — contract value × workflow completion, productivity formula (TPA × timeliness × quality) */}
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5">
@@ -1111,10 +1126,11 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                   </button>
                 </>
               ) : null}
-              {canAmendDeadlines && !isCompleted && (
+              {(canAmendDeadlines || canCompleteSteps) && !isCompleted && Boolean(s.dueAt) && (
                 <button
                   type="button"
                   onClick={() => {
+                    if (!canAmendDeadlines) { setRequestOpenFor(s.stepKey); return; }
                     if (amendOpenFor === s.stepKey) {
                       setAmendOpenFor('');
                       setAmendDate('');
@@ -1124,11 +1140,11 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                     }
                   }}
                   className="inline-flex items-center gap-2 px-3 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 rounded"
-                  title="Amend deadline"
-                  disabled={directSavePending || s.stepKey.startsWith('pending:')}
+                  title={canAmendDeadlines ? 'Amend deadline' : 'Request an extension of time'}
+                  disabled={directSavePending || s.stepKey.startsWith('pending:') || (!canAmendDeadlines && extensions.items.some(item => item.stepKey === s.stepKey && item.active && !item.isStale))}
                 >
                   <CalendarPlus className="w-4 h-4" />
-                  Amend
+                  {canAmendDeadlines ? 'Amend' : extensions.items.some(item => item.stepKey === s.stepKey && item.active && !item.isStale) ? 'Extension requested' : 'Request extension'}
                 </button>
               )}
 

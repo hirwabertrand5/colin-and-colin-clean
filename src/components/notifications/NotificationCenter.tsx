@@ -53,11 +53,16 @@ const iconForType = (type: string) => {
     case 'TASK_ASSIGNED':
       return CheckSquare;
     case 'TASK_APPROVAL_REQUESTED':
+    case 'DEADLINE_EXTENSION_REQUESTED':
+    case 'DEADLINE_EXTENSION_APPROVED':
+    case 'DEADLINE_EXTENSION_APPLIED':
     case 'CASE_MANAGEMENT_REVIEW_REQUESTED':
     case 'CASE_MANAGEMENT_APPROVAL_REQUESTED':
     case 'APPROVAL_COMPLETED':
       return ClipboardCheck;
     case 'CASE_MANAGEMENT_CHANGES_REQUESTED':
+    case 'DEADLINE_EXTENSION_REJECTED':
+    case 'DEADLINE_EXTENSION_SUPERSEDED':
     case 'DEADLINE_CHANGED':
       return AlertTriangle;
     case 'WORKFLOW_NOTIFICATION':
@@ -275,6 +280,7 @@ export default function NotificationCenter() {
             { id: 'INTAKE_SUBMISSION', label: 'Client Intake' },
             { id: 'INTAKE_REMINDER', label: 'Prospect Follow-ups' },
             { id: 'RETAINER_REMINDER', label: 'Retainer Renewals' },
+            { id: 'DEADLINE_EXTENSION_REQUESTED', label: 'Deadline Extensions' },
 
             // Events
             { id: 'EVENT_REMINDER', label: 'Event Reminders' },
@@ -431,7 +437,7 @@ export default function NotificationCenter() {
               />
               <div>
                 <p className="text-sm font-medium text-gray-900 dark:text-gray-100">Enable email notifications</p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Master switch for all email sending.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Controls optional email alerts. Deadline extension requests and decisions are always emailed.</p>
               </div>
             </label>
 

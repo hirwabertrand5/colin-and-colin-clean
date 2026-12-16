@@ -48,7 +48,7 @@ export const queueNotificationEmail = async (notification: any) => {
   for (const [to, recipient] of recipients) {
     let reason = '';
     if (!prefAllows(recipient.prefs, category, notification.type)) reason = 'PREFERENCES_DISABLED';
-    else if (!notificationEmailEnabled()) reason = 'ROLLOUT_DISABLED';
+    else if (category !== 'deadlineExtensions' && !notificationEmailEnabled()) reason = 'ROLLOUT_DISABLED';
     else if (!emailAllowedInRollout(to)) reason = 'ROLLOUT_ALLOWLIST';
     const invalid = !validEmail(to);
     if (!invalid && !reason && isGroupedCaseReminder(notification)) {
@@ -79,7 +79,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
   let processed = 0;
   for (; processed < limit; processed++) {
     const claimId = randomUUID();
-    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: { $in: ['intake', 'workflowCompletion'] } }), $or: [
+    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: { $in: ['intake', 'workflowCompletion', 'deadlineExtensions'] } }), $or: [
       { status: 'pending', nextAttemptAt: { $lte: now } },
       { status: 'processing', leaseUntil: { $lte: now } },
     ] }, { $set: { status: 'processing', claimId, leaseUntil: new Date(now.getTime() + 120000) }, $inc: { attempts: 1 } }, { returnDocument: 'after', sort: { nextAttemptAt: 1 } });

@@ -17,6 +17,7 @@ import { formatNotificationTime } from '../utils/notificationTime';
 import { queueWorkflowCompletionEmail } from '../services/emailDeliveryService';
 import { buildInstanceSteps, isStepChecklistReadyToAutoComplete } from '../utils/workflowCompute';
 import {
+  buildWorkflowSchedule,
   hasActiveFixedAmendment,
   orderWorkflowSteps,
   selectNextScheduledStepKey,
@@ -24,6 +25,7 @@ import {
 } from '../utils/workflowSchedule';
 import { SINGLE_CURRENCY } from '../utils/currency';
 import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
+import { canAmendMatterDeadlines } from '../utils/deadlineAmendmentPolicy';
 import {
   buildRoleByName,
   computeCompletedPercentFromInstance,
@@ -651,14 +653,14 @@ export const updateCaseWorkflowProgress = async (c: any, inst: any, session?: mo
 };
 
 /** Save both records and await one final earnings snapshot via the Case hook. */
-const saveWorkflowWithCaseProgress = async (c: any, inst: any, activityUnchanged = false) => {
+const saveWorkflowWithCaseProgress = async (c: any, inst: any, activityUnchanged = false, session?: mongoose.ClientSession) => {
   const previous = inst.$locals.caseProgressSavePending;
   const priorActivityFlag = inst.$locals.activityRatesUnchanged;
   inst.$locals.caseProgressSavePending = true;
   inst.$locals.activityRatesUnchanged = activityUnchanged;
   try {
-    await inst.save();
-    await updateCaseWorkflowProgress(c, inst);
+    await inst.save(session ? { session } : undefined);
+    await updateCaseWorkflowProgress(c, inst, session);
   } finally {
     if (previous === undefined) delete inst.$locals.caseProgressSavePending;
     else inst.$locals.caseProgressSavePending = previous;
@@ -924,7 +926,7 @@ const canTaskContributorAccessCase = async (req: AuthRequest, foundCase: any) =>
 };
 
 /**
- * Overview-tab write permission (tick a Key Action, amend a deadline).
+ * Overview work permission (tick a Key Action, request a deadline extension).
  * Delegates to the shared predicate so the API and the Case Workspace UI can
  * never disagree about who may do this.
  */
@@ -1036,6 +1038,19 @@ export const updateTemplate = async (req: AuthRequest, res: Response) => {
     // Normalize literal percentages without redistributing them.
     normalizeTemplatePercentages(payload);
 
+    // Publishing a template must not bypass matter-level deadline authority.
+    if (!payload.draft && !canAmendMatterDeadlines(req.user?.role)) {
+      const anchor = new Date('2000-01-01T12:00:00Z');
+      const previousPlan = buildWorkflowSchedule(before, anchor);
+      const nextPlan = new Map(buildWorkflowSchedule({ stages: payload.stages ?? before.stages, steps: payload.steps ?? before.steps }, anchor).map(step => [step.key, step]));
+      const reschedulesExistingActions = previousPlan.some(step => {
+        const next = nextPlan.get(step.key);
+        return next && (+next.startAt !== +step.startAt || +next.dueAt !== +step.dueAt);
+      });
+      if (reschedulesExistingActions && await Case.exists({ workflowTemplateId: templateId })) {
+        return res.status(403).json({ message: 'Only the Managing Director, Managing Partner and Executive Assistant can publish changes that reschedule existing matter deadlines.' });
+      }
+    }
     const updated = await WorkflowTemplate.findOneAndUpdate(
       { _id: templateId, updatedAt: new Date(expectedUpdatedAtMs) },
       payload,
@@ -1495,32 +1510,22 @@ export const reopenStep = async (req: AuthRequest, res: Response) => {
   }
 };
 
-// Amend a workflow step deadline (admin, or the matter's assigned members).
+// Amend a workflow step deadline. Callers enforce direct or request-specific authority.
 // Two persisted modes (stored per amendment record, never frontend-only):
 // - `standard` (default, incl. all legacy records): shift this Key Action AND
 //   all downstream deadlines by the same delta;
 // - `fixed`: pin ONLY this Key Action's effective deadline; downstream
 //   deadlines never move because of it.
-export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
-  try {
-    const { caseId, stepKey } = req.params as any;
-    const { extendDays, newDueAt, reason, mode } = req.body || {};
+export const applyDeadlineAmendment = async (req: AuthRequest, c: any, inst: any,
+  payload: { extendDays?: number; newDueAt?: string; reason?: string; mode?: string }, session?: mongoose.ClientSession, notifyParticipants = true) => {
+    const { stepKey } = req.params as any;
+    const { extendDays, newDueAt, reason, mode } = payload;
     const amendmentMode = mode === 'fixed' ? 'fixed' : 'standard';
-
-    const [c, inst]: any[] = await Promise.all([Case.findById(caseId), WorkflowInstance.findOne({ caseId })]);
-    if (!c) return res.status(404).json({ message: 'Case not found.' });
-
-    if (!canManageWorkflowStepsOfCase(req, c)) {
-      return res.status(403).json({ message: 'Only the members assigned to this matter can amend its deadlines.' });
-    }
-
-
-    if (!inst) return res.status(404).json({ message: 'Workflow instance not found.' });
-
+    const fail = (status: number, message: string): never => { throw Object.assign(new Error(message), { status }); };
     const step = (inst.steps || []).find((s: any) => s.stepKey === stepKey);
-    if (!step) return res.status(404).json({ message: 'Step not found.' });
-    if (!step.dueAt) return res.status(400).json({ message: 'Step has no due date to extend.' });
-    if (step.status === 'Completed') return res.status(400).json({ message: 'Cannot extend a completed step.' });
+    if (!step) fail(404, 'Step not found.');
+    if (!step.dueAt) fail(400, 'Step has no due date to extend.');
+    if (step.status === 'Completed') fail(400, 'Cannot extend a completed step.');
 
     const shiftDate = (value?: Date, offsetMs = 0) => {
       if (!value) return undefined;
@@ -1538,10 +1543,10 @@ export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
 
     const oldDue = new Date(step.dueAt);
     const hasExactDue = Boolean(String(newDueAt || '').trim());
-    const exactDue = hasExactDue ? new Date(newDueAt) : undefined;
+    const exactDue = hasExactDue ? new Date(String(newDueAt)) : undefined;
     const newDue = hasExactDue ? exactDue : shiftDate(oldDue, Math.round(Number(extendDays)) * 24 * 60 * 60 * 1000);
     if (!newDue || !Number.isFinite(newDue.getTime())) {
-      return res.status(400).json({ message: 'Resulting due date is invalid.' });
+      throw Object.assign(new Error('Resulting due date is invalid.'), { status: 400 });
     }
     const dayOffset = (newDue.getTime() - oldDue.getTime()) / (24 * 60 * 60 * 1000);
     // Each amendment is a distinct history record carrying its own mode, so a
@@ -1576,7 +1581,7 @@ export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
     }
 
     inst.$locals.completedStepKeysUnchanged = true;
-    await saveWorkflowWithCaseProgress(c, inst, true);
+    await saveWorkflowWithCaseProgress(c, inst, true, session);
 
     const actor = actorFromReq(req);
     await writeAudit({
@@ -1586,14 +1591,23 @@ export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
       action: 'WORKFLOW_STEP_DEADLINE_EXTENDED',
       message: amendmentMode === 'fixed' ? 'Pinned workflow step deadline (fixed)' : 'Updated workflow step deadline',
       detail: `${stepKey} â€¢ ${dayOffset}d${reason ? ` â€¢ ${String(reason).trim()}` : ''}`,
-    });
-    await notifyMatterParticipants(c, { type: 'DEADLINE_CHANGED', title: `Legal deadline amended: ${step.title}`,
+    }, session);
+    if (notifyParticipants) await notifyMatterParticipants(c, { type: 'DEADLINE_CHANGED', title: `Legal deadline amended: ${step.title}`,
       message: `${step.title}\nPrevious: ${formatNotificationTime(oldDue)}\nNew deadline: ${formatNotificationTime(newDue)}${reason ? `\nReason: ${String(reason).trim()}` : ''}`,
-      severity: 'critical', link: `/cases/${c._id}`, dedupeKey: `LEGAL_DEADLINE:${inst._id}:${stepKey}:${inst.updatedAt.toISOString()}` }, [], { deferEmailQueue: true });
+      severity: 'critical', link: `/cases/${c._id}`, dedupeKey: `LEGAL_DEADLINE:${inst._id}:${stepKey}:${inst.updatedAt.toISOString()}` }, [], { deferEmailQueue: true, ...(session ? { session } : {}) });
 
-    res.json(inst);
+    return inst;
+};
+
+export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
+  try {
+    if (!canAmendMatterDeadlines(req.user?.role)) return res.status(403).json({ message: 'Request an extension. Only the Managing Director, Managing Partner and Executive Assistant can amend deadlines directly.' });
+    const { caseId } = req.params as any;
+    const [c, inst]: any[] = await Promise.all([Case.findById(caseId), WorkflowInstance.findOne({ caseId })]);
+    if (!c || !inst) return res.status(404).json({ message: 'Matter or workflow not found.' });
+    res.json(await applyDeadlineAmendment(req, c, inst, req.body || {}));
   } catch (e: any) {
-    res.status(500).json({ message: e?.message || 'Failed to amend deadline.' });
+    res.status(e.status || 500).json({ message: e?.message || 'Failed to amend deadline.' });
   }
 };
 
@@ -1607,15 +1621,12 @@ export const extendStepDeadline = async (req: AuthRequest, res: Response) => {
 // and reports the conflict instead of silently overwriting dates.
 export const revokeStepDeadlineAmendment = async (req: AuthRequest, res: Response) => {
   try {
+    if (!canAmendMatterDeadlines(req.user?.role)) return res.status(403).json({ message: 'Only the Managing Director, Managing Partner and Executive Assistant can revoke deadline amendments.' });
     const { caseId, stepKey, index } = req.params as any;
     const { reason } = req.body || {};
 
     const c: any = await Case.findById(caseId);
     if (!c) return res.status(404).json({ message: 'Case not found.' });
-
-    if (!canManageWorkflowStepsOfCase(req, c)) {
-      return res.status(403).json({ message: 'Only the members assigned to this matter can amend its deadlines.' });
-    }
 
     const inst: any = await WorkflowInstance.findOne({ caseId: c._id });
     if (!inst) return res.status(404).json({ message: 'Workflow instance not found.' });
@@ -2010,6 +2021,10 @@ export const updateStep = async (req: AuthRequest, res: Response) => {
     if (stageChanged) {
       const template: any = await WorkflowTemplate.findById(inst.templateId).lean();
       const meta = resolveStageMetaForCustomStep(inst.steps, template, nextStageKey);
+      if (!canAmendMatterDeadlines(req.user?.role) && !(step.extensionHistory?.length) &&
+        (+new Date(step.dueAt || 0) !== +new Date(meta.dueAt || 0) || +new Date(step.startAt || 0) !== +new Date(meta.startAt || 0))) {
+        return res.status(403).json({ message: 'Moving this Key Action would change its schedule. Request a deadline extension or ask an authorized manager to move it.' });
+      }
       step.stageKey = nextStageKey;
       step.stageOrder = meta.stageOrder;
       step.stageTitle = meta.stageTitle;

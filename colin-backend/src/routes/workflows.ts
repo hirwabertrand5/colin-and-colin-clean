@@ -1,6 +1,7 @@
 import express from 'express';
 import { authenticate, authorize } from '../middleware/authMiddleware';
 import { withCaseWorkflowLock as locked } from '../middleware/caseWorkflowLock';
+import { listDeadlineExtensionRequests, createDeadlineExtensionRequest, decideDeadlineExtensionRequest, applyApprovedDeadlineExtension } from '../controllers/deadlineExtensionRequestController';
 import {
   listActiveTemplates,
   listAllTemplates,
@@ -54,11 +55,15 @@ router.delete('/templates/:templateId', authenticate, authorize(ADMIN_ROLES), de
 router.get('/cases/:caseId', authenticate, locked(getWorkflowForCase));
 router.get('/cases/:caseId/earned-fees', authenticate, locked(getCaseEarnedFees));
 router.post('/cases/:caseId/init', authenticate, authorize(ADMIN_ROLES), locked(initWorkflowForCase));
+router.get('/cases/:caseId/deadline-requests', authenticate, locked(listDeadlineExtensionRequests));
+router.post('/cases/:caseId/steps/:stepKey/deadline-requests', authenticate, locked(createDeadlineExtensionRequest));
+router.post('/cases/:caseId/steps/:stepKey/deadline-requests/:requestId/decision', authenticate, locked(decideDeadlineExtensionRequest));
+router.post('/cases/:caseId/steps/:stepKey/deadline-requests/:requestId/apply', authenticate, locked(applyApprovedDeadlineExtension));
 
 // Add a case-specific Key Action to a workflow instance. Opened up to the
 // matter's assigned members (Initiator/Reviewer/Signer) as well as admins — the
 // controller enforces `canManageWorkflowStepsOfCase` per case, matching the
-// complete/reopen/amend endpoints below.
+// complete/reopen endpoints below. Deadline requests have separate authority.
 router.post('/cases/:caseId/steps', authenticate, locked(addStep));
 
 // Add a key action to a specific step (admin only)
@@ -83,7 +88,7 @@ router.post(
   locked(attachOutputDocument)
 );
 
-// Key Action completion / reopening and deadline amendments.
+// Key Action completion / reopening.
 // These are opened up to the members assigned to the matter (Initiator,
 // Reviewer, Signer/Approver) so they can record the work they did; the
 // controllers enforce that permission per case.

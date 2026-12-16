@@ -6,6 +6,7 @@ import { listActiveWorkflowTemplates, WorkflowTemplate } from '../../services/wo
 import { getRoleSuggestions } from '../../constants/partyRoles';
 import { formatCaseAssignedTo } from '../../utils/caseAssignments';
 import { StructuredFormField } from '../ui/StructuredForm';
+import { canAmendMatterDeadlines } from '../../services/deadlineExtensionService';
 
 const SERVICE_LEVEL_LABELS = ['Legal Service', 'Category', 'Practice Area', 'Service Line', 'Sub-category', 'Detail'];
 const ASSIGNMENT_FIELDS = [
@@ -17,6 +18,7 @@ const ASSIGNMENT_FIELDS = [
 type StaffUser = { _id: string; name: string };
 type Props = {
   matter: CaseData;
+  userRole?: string;
   templateName?: string;
   staffUsers: StaffUser[];
   staffLoading: boolean;
@@ -28,7 +30,7 @@ type Props = {
 const toDateInput = (value?: string) => value ? new Date(value).toISOString().slice(0, 10) : '';
 const contractValue = (matter: CaseData) => String(matter.workflowProgress?.plannedValue?.amount ?? matter.budget ?? '');
 
-export default function EditCaseDialog({ matter, templateName, staffUsers, staffLoading, staffError, onClose, onSave }: Props) {
+export default function EditCaseDialog({ matter, userRole, templateName, staffUsers, staffLoading, staffError, onClose, onSave }: Props) {
   const [form, setForm] = useState(() => ({
     caseNo: matter.caseNo,
     parties: matter.parties,
@@ -189,7 +191,7 @@ export default function EditCaseDialog({ matter, templateName, staffUsers, staff
                     {templates.map(template => <option key={template._id} value={template._id}>{template.matterType}</option>)}
                   </select> : <input className="retainer-form-control case-edit-readonly" readOnly value={templateName || matter.matterType || matter.workflow || 'No workflow template saved'} />}
                 </StructuredFormField>
-                <StructuredFormField label="Workflow Start Date"><input className="retainer-form-control" type="date" readOnly={closed} required={Boolean(matter.workflowStartDate)} value={form.workflowStartDate} onChange={event => setForm(current => ({ ...current, workflowStartDate: event.target.value }))} /></StructuredFormField>
+                <StructuredFormField label="Workflow Start Date"><input className="retainer-form-control" type="date" readOnly={closed || !canAmendMatterDeadlines(userRole)} required={Boolean(matter.workflowStartDate)} value={form.workflowStartDate} onChange={event => setForm(current => ({ ...current, workflowStartDate: event.target.value }))} /></StructuredFormField>
                 <StructuredFormField label="Workflow status" wide><input className="retainer-form-control case-edit-readonly" readOnly value={matter.workflowProgress?.status === 'Completed' ? 'Completed' : matter.workflowProgress?.currentStepTitle || 'In Progress'} /></StructuredFormField>
               </div>
               {templatesError && <p role="alert" className="case-edit-error">{templatesError}</p>}

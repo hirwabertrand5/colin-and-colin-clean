@@ -2,8 +2,9 @@ import { createNotification, findUserByAssigneeString } from './notifyService';
 import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
 import { formatNotificationTime } from '../utils/notificationTime';
 import IndependentTask from '../modules/independentTasks/models/independentTaskModel';
+import type mongoose from 'mongoose';
 
-type ParticipantNotificationOptions = { deferEmailQueue?: boolean; acknowledgedUserIds?: string[]; knownUsers?: any[] | undefined };
+type ParticipantNotificationOptions = { session?: mongoose.ClientSession; deferEmailQueue?: boolean; acknowledgedUserIds?: string[]; knownUsers?: any[] | undefined };
 
 export const notifyPeople = async (identities: string[], notification: Omit<Parameters<typeof createNotification>[0], 'audienceUserIds'>, options?: ParticipantNotificationOptions) => {
   const ids = new Set<string>();

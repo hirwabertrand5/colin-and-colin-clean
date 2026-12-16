@@ -33,7 +33,9 @@ const auditDocument = (params: AuditWrite) => {
   return doc;
 };
 
-export const writeAudit = async (params: AuditWrite) => { await AuditLog.create(auditDocument(params)); };
+export const writeAudit = async (params: AuditWrite, session?: mongoose.ClientSession) => {
+  await new AuditLog(auditDocument(params)).save(session ? { session } : {});
+};
 
 /** Persist related action records together and retain the normal actor/retention hooks. */
 export const writeAudits = async (entries: AuditWrite[]) => {

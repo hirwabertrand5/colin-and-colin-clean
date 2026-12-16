@@ -3,7 +3,7 @@
  *
  * The Initiator, Reviewer and Signer/Approver of a matter are the people
  * actually doing the work, so they need to tick off the Key Actions they have
- * completed and amend a deadline. They are identified by name or e-mail, so
+ * completed and request a deadline extension. They are identified by name or e-mail, so
  * both forms work regardless of how the assignment was typed.
  *
  * These predicates are shared by the workflow controllers (which decide whether
@@ -47,8 +47,8 @@ export const isAssignedCaseMember = (foundCase: any, user: CaseUser) =>
   resolveAssignedSlot(foundCase, user || {}) !== 'none';
 
 /**
- * Overview-tab write permission: complete/reopen a Key Action and amend a
- * deadline. Administrators keep full rights; the matter's own members gain them.
+ * Overview work permission: complete/reopen a Key Action and request an
+ * extension. Direct deadline authority is defined in deadlineAmendmentPolicy.
  */
 export const canManageWorkflowStepsOfCase = (foundCase: any, user: CaseUser) =>
   isWorkflowAdminRole(user?.role) || isAssignedCaseMember(foundCase, user);

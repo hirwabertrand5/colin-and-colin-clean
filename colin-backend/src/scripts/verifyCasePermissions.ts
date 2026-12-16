@@ -3,7 +3,7 @@
  *
  * Requested behaviour:
  *  1. The Initiator and the Reviewer assigned to a matter can tick off the Key
- *     Actions they completed and amend deadlines from the Overview tab.
+ *     Actions they completed and request deadline extensions from the Overview tab.
  *  2. The Reviewer and the Approver assigned to a matter can enter the Quality
  *     Score.
  *
@@ -46,7 +46,7 @@ const INTERN = { name: 'Ivan', email: 'ivan@firm.com', role: 'intern' };
 
 const c = matter();
 
-console.log('A. Overview tab: the assigned members may tick Key Actions and amend deadlines');
+console.log('A. Overview tab: the assigned members may tick Key Actions and request deadline extensions');
 check('the Case Initiator can complete Key Actions', canManageWorkflowStepsOfCase(c, ALICE));
 check('the Reviewer can complete Key Actions', canManageWorkflowStepsOfCase(c, ROBERT));
 check('the Approver can complete Key Actions', canManageWorkflowStepsOfCase(c, GRACE));

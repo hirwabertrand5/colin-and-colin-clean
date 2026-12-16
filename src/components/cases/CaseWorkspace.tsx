@@ -1472,6 +1472,10 @@ const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ userRole }) => {
                 canUpload={true}
                 currentUserName={currentUser?.name}
                 currentUserEmail={currentUser?.email}
+                currentUserRole={currentUser?.role}
+                currentUserId={currentUser?.id || currentUser?._id}
+                matterName={caseData.parties}
+                caseNo={caseData.caseNo}
                 onOpenCaseManagement={openCaseManagementFromKeyAction}
                 onWorkflowChanged={async (updatedWorkflow) => {
                   if (!caseData?._id) return;
@@ -3268,6 +3272,7 @@ const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ userRole }) => {
         <EditCaseDialog
           key={caseData._id}
           matter={caseData}
+          userRole={currentUser?.role}
           templateName={linkedWorkflowTemplate?.matterType || workflowTemplate?.matterType}
           staffUsers={staffUsers}
           staffLoading={staffLoading}

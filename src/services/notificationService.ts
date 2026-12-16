@@ -13,12 +13,13 @@ export type NotificationType =
   | 'TASK_DUE_REMINDER'
   | 'EVENT_REMINDER'
   | 'WORKFLOW_NOTIFICATION';
+type DeadlineExtensionNotificationType = 'DEADLINE_EXTENSION_REQUESTED' | 'DEADLINE_EXTENSION_APPROVED' | 'DEADLINE_EXTENSION_REJECTED' | 'DEADLINE_EXTENSION_APPLIED' | 'DEADLINE_EXTENSION_SUPERSEDED';
 // Additional categories reuse the backend's existing workflow event identifiers.
 type WorkflowNotificationType = 'CASE_MANAGEMENT_REVIEW_REQUESTED' | 'CASE_MANAGEMENT_APPROVAL_REQUESTED' | 'CASE_MANAGEMENT_CHANGES_REQUESTED' | 'APPROVAL_COMPLETED' | 'DEADLINE_CHANGED' | 'EVENT_CHANGED' | 'PETTY_CASH_DIGEST' | 'PETTY_CASH_REFUND' | 'INTAKE_SUBMISSION' | 'INTAKE_REMINDER' | 'RETAINER_REMINDER';
 
 export interface AppNotification {
   _id: string;
-  type: NotificationType | WorkflowNotificationType;
+  type: NotificationType | WorkflowNotificationType | DeadlineExtensionNotificationType;
   title: string;
   message: string;
   severity: NotificationSeverity;
