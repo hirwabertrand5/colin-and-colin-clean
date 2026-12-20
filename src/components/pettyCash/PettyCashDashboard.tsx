@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import usePageTitle from '../../hooks/usePageTitle';
 import {
   Plus,
@@ -12,7 +12,7 @@ import {
   Receipt,
   FileText,
   Download,
-  Search,
+  Loader2,
 } from 'lucide-react';
 
 import {
@@ -31,7 +31,10 @@ import {
 import { CaseData, getAllCases } from '../../services/caseService';
 import { getAllUsers, User } from '../../services/userService';
 import { downloadWorkbook } from '../../utils/excelExport';
+import { exportTablePdf } from '../../utils/reportExport';
 import { uploadedFileUrl } from '../../services/apiConfig';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import './petty-cash.css';
 
 const formatRwf = (n: number) => `RWF ${Math.round(n).toLocaleString('en-US')}`;
 
@@ -70,6 +73,16 @@ export default function PettyCashDashboard() {
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [selectedFundForWorkspace, setSelectedFundForWorkspace] = useState<PettyCashFund | null>(null);
   const [selectedFundExpenses, setSelectedFundExpenses] = useState<PettyCashExpense[]>([]);
+  const [showFundLedger, setShowFundLedger] = useState(false);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState('');
+  const [ledgerExportError, setLedgerExportError] = useState('');
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [downloadingFunds, setDownloadingFunds] = useState<Set<string>>(new Set());
+  const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({});
+  const ledgerRequest = useRef(0);
+  const ledgerTrigger = useRef<HTMLButtonElement | null>(null);
+  const pendingDownloads = useRef(new Set<string>());
   const [cases, setCases] = useState<CaseData[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [expenseForm, setExpenseForm] = useState({
@@ -100,7 +113,6 @@ export default function PettyCashDashboard() {
     note: '',
   });
   const [refundSubmitting, setRefundSubmitting] = useState(false);
-  const [selectedHistoricalFund, setSelectedHistoricalFund] = useState<PettyCashFund | null>(null);
   const refundableExpenses = useMemo(() => {
     return expenses
       .map((ex) => {
@@ -117,19 +129,18 @@ export default function PettyCashDashboard() {
     return expenses.filter((expense) => expense.fundId === fund._id);
   }, [expenses, fund?._id]);
 
-  const workspaceFund = selectedFundForWorkspace || selectedHistoricalFund || fund;
-  const workspaceExpenses = selectedFundForWorkspace || selectedHistoricalFund ? selectedFundExpenses : activeFundExpenses;
+  const workspaceFund = selectedFundForWorkspace;
+  const workspaceExpenses = selectedFundExpenses;
   const workspaceTotalExpenses = useMemo(() => {
-    return workspaceExpenses.reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
-  }, [workspaceExpenses]);
+    return Number(workspaceFund?.spentAmount) || 0;
+  }, [workspaceFund]);
   const workspaceRemaining = useMemo(() => {
-    if (!workspaceFund) return 0;
-    return (Number(workspaceFund.initialAmount) || 0) - workspaceTotalExpenses;
-  }, [workspaceFund, workspaceTotalExpenses]);
+    return Number(workspaceFund?.remainingAmount) || 0;
+  }, [workspaceFund]);
   const workspaceBillableTotal = useMemo(() => {
     return workspaceExpenses
       .filter((expense) => expense.isBillableToMatter || expense.chargeType === 'client')
-      .reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
+      .reduce((sum, expense) => sum + Math.max(0, (Number(expense.amount) || 0) - (Number(expense.refundAmount) || 0)), 0);
   }, [workspaceExpenses]);
   const workspaceFirmOverhead = useMemo(() => {
     return Math.max(0, workspaceTotalExpenses - workspaceBillableTotal);
@@ -189,6 +200,7 @@ export default function PettyCashDashboard() {
 
   useEffect(() => {
     load();
+    return () => { ledgerRequest.current += 1; };
   }, []);
 
   const handleCreateFund = async (e: React.FormEvent) => {
@@ -411,14 +423,34 @@ export default function PettyCashDashboard() {
     return '';
   };
 
-  const openFundWorkspace = async (fundItem: PettyCashFund) => {
+  const closeFundLedger = () => {
+    ledgerRequest.current += 1;
+    setShowFundLedger(false);
+  };
+
+  const openFundWorkspace = async (fundItem: PettyCashFund, trigger?: HTMLButtonElement) => {
+    const request = ++ledgerRequest.current;
+    if (trigger) ledgerTrigger.current = trigger;
     setSelectedFundForWorkspace(fundItem);
-    setSelectedHistoricalFund(fundItem);
+    setSelectedFundExpenses([]);
+    setLedgerError('');
+    setLedgerExportError('');
+    setShowFundLedger(true);
+    if (fundItem._id === fund?._id) {
+      setSelectedFundExpenses(activeFundExpenses);
+      setLedgerLoading(false);
+      return;
+    }
+    setLedgerLoading(true);
     try {
       const fundExpenses = await listExpensesForFund(fundItem._id);
-      setSelectedFundExpenses(fundExpenses);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load fund ledger');
+      if (ledgerRequest.current === request) setSelectedFundExpenses(fundExpenses);
+    } catch (e: unknown) {
+      if (ledgerRequest.current === request) {
+        setLedgerError(e instanceof Error ? e.message : 'Failed to load fund ledger');
+      }
+    } finally {
+      if (ledgerRequest.current === request) setLedgerLoading(false);
     }
   };
 
@@ -444,26 +476,114 @@ export default function PettyCashDashboard() {
     ]);
 
   const exportLedgerToExcel = async () => {
-    if (!workspaceFund || workspaceExpenses.length === 0) return;
+    if (!workspaceFund || ledgerLoading || ledgerError || exportingExcel || workspaceExpenses.length === 0) return;
 
-    await downloadWorkbook(
-      `${workspaceFund.name.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '_') || 'petty_cash_ledger'}.xlsx`,
-      [
-        {
-          title: 'Fund Ledger',
-          sections: [
-            {
-              title: `${workspaceFund.name} Ledger`,
-              headers: ['#', 'Date', 'Item Description', 'Received By', 'Logged By', 'Amount (RWF)', 'Linked Matter / File ID'],
-              rows: buildLedgerExportRows(),
-              currencyColumns: [6],
-              centerColumns: [1, 2, 3, 4, 5, 7],
-            },
-          ],
-        },
-      ]
-    );
+    setExportingExcel(true);
+    setLedgerExportError('');
+    const request = ledgerRequest.current;
+    try {
+      await downloadWorkbook(
+        `${workspaceFund.name.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '_') || 'petty_cash_ledger'}.xlsx`,
+        [
+          {
+            title: 'Fund Ledger',
+            sections: [
+              {
+                title: `${workspaceFund.name} Ledger`,
+                headers: ['#', 'Date', 'Item Description', 'Received By', 'Logged By', 'Amount (RWF)', 'Linked Matter / File ID'],
+                rows: buildLedgerExportRows(),
+                currencyColumns: [6],
+                centerColumns: [1, 2, 3, 4, 5, 7],
+              },
+            ],
+          },
+        ]
+      );
+    } catch (e: unknown) {
+      if (ledgerRequest.current === request) {
+        setLedgerExportError(e instanceof Error ? e.message : 'Failed to download Excel. Please try again.');
+      }
+    } finally {
+      setExportingExcel(false);
+    }
   };
+
+  const exportFundToPdf = async (fundItem: PettyCashFund, loadedExpenses?: PettyCashExpense[]) => {
+    if (pendingDownloads.current.has(fundItem._id)) return;
+    pendingDownloads.current.add(fundItem._id);
+    setDownloadingFunds(new Set(pendingDownloads.current));
+    setDownloadErrors((previous) => ({ ...previous, [fundItem._id]: '' }));
+    try {
+      const fundExpenses = loadedExpenses ?? (fundItem._id === fund?._id
+        ? activeFundExpenses
+        : await listExpensesForFund(fundItem._id));
+      await exportTablePdf({
+        filename: `${fundItem.name.trim().replace(/\s+/g, '_') || 'petty_cash'}_ledger`,
+        title: `${fundItem.name} - Fund Ledger`,
+        subtitle: `Allocation: ${formatRwf(fundItem.initialAmount)} | Spent: ${formatRwf(fundItem.spentAmount)} | Remaining: ${formatRwf(fundItem.remainingAmount)} | ${fundItem.status}`,
+        columns: [
+          { label: 'Date', value: (expense: PettyCashExpense) => expense.date },
+          { label: 'Item Description', value: (expense: PettyCashExpense) => expense.itemDescription || expense.title },
+          { label: 'Received By', value: getReceivedByLabel },
+          { label: 'Logged By', value: (expense: PettyCashExpense) => expense.createdByName || '—' },
+          { label: 'Amount (RWF)', value: (expense: PettyCashExpense) => formatRwf(Number(expense.amount) || 0) },
+          { label: 'Refund (RWF)', value: (expense: PettyCashExpense) => formatRwf(Number(expense.refundAmount) || 0) },
+          { label: 'Linked Matter / File ID', value: (expense: PettyCashExpense) => expense.matterId || expense.caseNoSnapshot || '—' },
+        ],
+        rows: fundExpenses,
+      });
+    } catch (e: unknown) {
+      setDownloadErrors((previous) => ({
+        ...previous,
+        [fundItem._id]: e instanceof Error ? e.message : 'Failed to download PDF. Please try again.',
+      }));
+    } finally {
+      pendingDownloads.current.delete(fundItem._id);
+      setDownloadingFunds(new Set(pendingDownloads.current));
+    }
+  };
+
+  const renderFundHistory = () => fundHistory.map((item) => (
+    <div key={item._id}>
+      <div className="petty-cash-history-row">
+        <button
+          type="button"
+          onClick={(event) => void openFundWorkspace(item, event.currentTarget)}
+          aria-label={`View ledger for ${item.name}`}
+          aria-haspopup="dialog"
+          className="petty-cash-history-open"
+        >
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-medium text-gray-900 break-words">{item.name}</p>
+              <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${item.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-700'}`}>
+                {item.status}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-gray-500">
+              Created {new Date(item.createdAt).toLocaleDateString()} by {item.createdByName}
+              {item.topUps?.length ? ` • ${item.topUps.length} top-up${item.topUps.length === 1 ? '' : 's'}` : ''}
+            </p>
+          </div>
+          <div className="shrink-0 text-right">
+            <p className="text-sm font-semibold text-gray-900">{formatRwf(item.initialAmount)}</p>
+            <p className="text-xs text-gray-500">Remaining {formatRwf(item.remainingAmount)}</p>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => void exportFundToPdf(item)}
+          disabled={downloadingFunds.has(item._id)}
+          aria-label={`Download PDF for ${item.name}`}
+          title="Download fund ledger as PDF"
+          className="petty-cash-history-pdf"
+        >
+          {downloadingFunds.has(item._id) ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
+        </button>
+      </div>
+      {downloadErrors[item._id] && <p role="alert" className="px-5 pb-3 text-xs text-red-600 dark:text-red-400">{downloadErrors[item._id]} Click the PDF button to retry.</p>}
+    </div>
+  ));
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-6 dark:bg-slate-950 lg:px-8">
@@ -534,38 +654,36 @@ export default function PettyCashDashboard() {
         </div>
       )}
 
-      {workspaceFund && (selectedFundForWorkspace || selectedHistoricalFund) ? (
-        <div className="mb-6 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
-          <div className="border-b border-slate-200 bg-slate-50/70 px-6 py-5 dark:border-slate-700 dark:bg-slate-950/40">
+      <Dialog open={showFundLedger} onOpenChange={(open) => { if (!open) closeFundLedger(); }}>
+        {workspaceFund ? (
+        <DialogContent
+          className="petty-cash-ledger"
+          overlayClassName="petty-cash-ledger-overlay"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            ledgerTrigger.current?.focus({ preventScroll: true });
+          }}
+        >
+          <DialogHeader className="petty-cash-ledger-header">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500 dark:text-slate-400">Ledger workspace</p>
-                <h2 className="mt-2 text-xl font-semibold text-slate-900 dark:text-slate-100">{workspaceFund.name}</h2>
-                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500 dark:text-slate-400">Fund ledger</p>
+                <DialogTitle className="mt-2 break-words text-xl font-semibold text-slate-900 dark:text-slate-100">{workspaceFund.name}</DialogTitle>
+                <DialogDescription className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                   {workspaceFund.status === 'active' ? 'Active fund cycle' : 'Closed fund history'} • {workspaceFund.description || 'No description provided'}
-                </p>
+                </DialogDescription>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedFundForWorkspace(null);
-                  setSelectedHistoricalFund(null);
-                  setSelectedFundExpenses([]);
-                }}
-                className="rounded-full border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                Close workspace
-              </button>
             </div>
-          </div>
+          </DialogHeader>
 
-          <div className="grid gap-4 p-6 md:grid-cols-3">
+          <div className="petty-cash-ledger-body">
+          <div className="petty-cash-ledger-stats">
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
               <div className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Initial fund allocation</div>
               <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100">{formatRwf(Number(workspaceFund.initialAmount) || 0)}</div>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
-              <div className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Total expenses logged</div>
+              <div className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Spent after refunds</div>
               <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100">{formatRwf(workspaceTotalExpenses)}</div>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
@@ -574,8 +692,8 @@ export default function PettyCashDashboard() {
             </div>
           </div>
 
-          <div className="grid gap-4 border-t border-slate-200 p-6 lg:grid-cols-[1.15fr_0.85fr] dark:border-slate-700">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+          <div className="petty-cash-ledger-content" aria-busy={ledgerLoading}>
+            <div className="min-w-0 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <FileText className="h-4 w-4 text-slate-600 dark:text-slate-400" />
@@ -584,16 +702,27 @@ export default function PettyCashDashboard() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={exportLedgerToExcel}
-                    disabled={workspaceExpenses.length === 0}
+                    onClick={() => void exportFundToPdf(workspaceFund, workspaceExpenses)}
+                    disabled={ledgerLoading || !!ledgerError || downloadingFunds.has(workspaceFund._id)}
                     className="inline-flex items-center gap-2 rounded-full border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    Export Excel
+                    {downloadingFunds.has(workspaceFund._id) ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : <Download className="h-3.5 w-3.5" />}
+                    Download PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exportLedgerToExcel}
+                    disabled={ledgerLoading || !!ledgerError || exportingExcel || workspaceExpenses.length === 0}
+                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : <Download className="h-3.5 w-3.5" />}
+                    {exportingExcel ? 'Exporting…' : 'Export Excel'}
                   </button>
                 </div>
               </div>
-              <div className="overflow-x-auto">
+              {ledgerExportError && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{ledgerExportError}</p>}
+              {downloadErrors[workspaceFund._id] && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{downloadErrors[workspaceFund._id]} Click Download PDF to retry.</p>}
+              <div className="petty-cash-ledger-table">
                 <table className="min-w-[1150px] w-full text-sm">
                   <thead>
                     <tr className="text-left text-slate-600 dark:text-slate-400">
@@ -608,7 +737,20 @@ export default function PettyCashDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {workspaceExpenses.length === 0 ? (
+                    {ledgerLoading ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-8 text-center text-slate-500 dark:text-slate-400">
+                          <span role="status" className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />Loading fund ledger…</span>
+                        </td>
+                      </tr>
+                    ) : ledgerError ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-6 text-center">
+                          <p role="alert" className="text-red-600 dark:text-red-400">{ledgerError}</p>
+                          <button type="button" onClick={() => void openFundWorkspace(workspaceFund)} className="mt-3 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700">Retry loading ledger</button>
+                        </td>
+                      </tr>
+                    ) : workspaceExpenses.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="px-3 py-6 text-center text-slate-500 dark:text-slate-400">No expenses recorded in this fund cycle.</td>
                       </tr>
@@ -642,20 +784,22 @@ export default function PettyCashDashboard() {
                 <Receipt className="h-4 w-4 text-slate-600 dark:text-slate-400" />
                 <h3 className="text-sm font-semibold uppercase tracking-[0.2em] text-slate-600 dark:text-slate-400">Allocation breakdown</h3>
               </div>
-              <div className="mt-4 space-y-3">
+              <div className="petty-cash-ledger-allocation">
                 <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/40">
                   <div className="text-sm text-slate-600 dark:text-slate-400">Client-reimbursable disbursements</div>
-                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{formatRwf(workspaceBillableTotal)}</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{ledgerLoading || ledgerError ? '—' : formatRwf(workspaceBillableTotal)}</div>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/40">
                   <div className="text-sm text-slate-600 dark:text-slate-400">Firm overhead / internal spend</div>
-                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{formatRwf(workspaceFirmOverhead)}</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{ledgerLoading || ledgerError ? '—' : formatRwf(workspaceFirmOverhead)}</div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      ) : null}
+          </div>
+        </DialogContent>
+        ) : null}
+      </Dialog>
 
       {loading ? (
         <div className="text-gray-500">Loading…</div>
@@ -676,25 +820,7 @@ export default function PettyCashDashboard() {
               <span className="text-xs text-gray-500">{fundHistory.length} funds</span>
             </div>
             <div className="divide-y divide-gray-200">
-              {fundHistory.map((item) => (
-                <button
-                  key={item._id}
-                  type="button"
-                  onClick={() => void openFundWorkspace(item)}
-                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <div>
-                    <p className="text-sm font-medium text-gray-900">{item.name}</p>
-                    <p className="mt-1 text-xs text-gray-500">
-                      Created {new Date(item.createdAt).toLocaleDateString()} by {item.createdByName}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-semibold text-gray-900">{formatRwf(item.initialAmount)}</p>
-                    <p className="text-xs text-gray-500">{item.status}</p>
-                  </div>
-                </button>
-              ))}
+              {renderFundHistory()}
               {fundHistory.length === 0 ? <div className="px-5 py-8 text-sm text-gray-500">No fund history yet.</div> : null}
             </div>
           </div>
@@ -767,35 +893,7 @@ export default function PettyCashDashboard() {
               <span className="text-xs text-gray-500">{fundHistory.length} funds</span>
             </div>
             <div className="divide-y divide-gray-200">
-              {fundHistory.slice(0, 8).map((item) => (
-                <button
-                  key={item._id}
-                  type="button"
-                  onClick={() => void openFundWorkspace(item)}
-                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-sm font-medium text-gray-900 truncate">{item.name}</p>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                          item.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-700'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-gray-500">
-                      Created {new Date(item.createdAt).toLocaleDateString()} by {item.createdByName}
-                      {item.topUps?.length ? ` • ${item.topUps.length} top-up${item.topUps.length === 1 ? '' : 's'}` : ''}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-sm font-semibold text-gray-900">{formatRwf(item.initialAmount)}</p>
-                    <p className="text-xs text-gray-500">Remaining {formatRwf(item.remainingAmount)}</p>
-                  </div>
-                </button>
-              ))}
+              {renderFundHistory()}
               {fundHistory.length === 0 ? <div className="px-5 py-8 text-sm text-gray-500">No fund history yet.</div> : null}
             </div>
           </div>
