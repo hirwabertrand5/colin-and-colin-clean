@@ -7,7 +7,7 @@ export const feedbackRequestService = {
   },
 
   async getById(id: string) {
-    return FeedbackRequest.findById(id).populate('templateId').lean();
+    return FeedbackRequest.findById(id).select('-uniqueToken -emailClaim -tokenHash -draft').populate('templateId').lean();
   },
 
   async create(payload: CreateFeedbackRequestDto) {

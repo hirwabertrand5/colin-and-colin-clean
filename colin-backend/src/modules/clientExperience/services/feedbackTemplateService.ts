@@ -1,7 +1,7 @@
 import FeedbackTemplate from '../../../models/clientExperience/feedbackTemplateModel';
 import type { CreateFeedbackTemplateDto, UpdateFeedbackTemplateDto } from '../dto/clientExperienceDto';
 
-const normalizeTrigger = (value?: string) => String(value || '').trim().toUpperCase();
+const normalizeTrigger = (value?: string) => String(value || '').trim().toUpperCase().replace(/[ -]+/g, '_');
 
 export const feedbackTemplateService = {
   async list() {

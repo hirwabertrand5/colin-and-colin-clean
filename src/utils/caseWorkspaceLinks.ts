@@ -16,6 +16,7 @@ export const CASE_WORKSPACE_TABS = [
   'billing',
   'audit',
   'reports',
+  'clientExperience',
 ] as const;
 
 export type CaseWorkspaceTabName = (typeof CASE_WORKSPACE_TABS)[number];
@@ -29,6 +30,7 @@ export const CASE_WORKSPACE_TAB_SLUG: Record<CaseWorkspaceTabName, string> = {
   billing: 'billing',
   audit: 'audit',
   reports: 'reports',
+  clientExperience: 'client-experience',
 };
 
 /** Accepts "case-management", "caseManagement", "casemanagement", … */

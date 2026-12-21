@@ -1,5 +1,6 @@
 import express from 'express';
 import { authenticate, authorize } from '../middleware/authMiddleware';
+import feedbackPortal from './feedbackPortal';
 import {
   createAssessment,
   createRequest,
@@ -17,6 +18,7 @@ import {
 } from '../modules/clientExperience/controllers/clientExperienceController';
 
 const router = express.Router();
+router.use(feedbackPortal);
 const clientExperienceRoles = ['managing_director', 'managing_partner', 'executive_managing_partner', 'partner', 'associate_partner', 'executive_assistant', 'associate', 'senior_associate', 'trainee_associate'];
 
 router.get('/templates', authenticate, authorize(clientExperienceRoles), listTemplates);
@@ -33,7 +35,7 @@ router.get('/responses', authenticate, authorize(clientExperienceRoles), listRes
 router.get('/assessment/:id', authenticate, authorize(clientExperienceRoles), getAssessment);
 router.post('/assessment', authenticate, authorize(clientExperienceRoles), createAssessment);
 
-router.get('/redflags', authenticate, authorize(clientExperienceRoles), listRedFlags);
-router.get('/complaints', authenticate, authorize(clientExperienceRoles), listComplaints);
+router.get('/redflags', authenticate, authorize(['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant']), listRedFlags);
+router.get('/complaints', authenticate, authorize(['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant']), listComplaints);
 
 export default router;

@@ -43,6 +43,7 @@ const ReportsAnalyticsPage = lazy(pageModules.ReportsAnalyticsPage);
 const UserManagement = lazy(pageModules.UserManagement);
 const Settings = lazy(pageModules.Settings);
 const PettyCashDashboard = lazy(pageModules.PettyCashDashboard);
+const ClientExperienceWorkspace = lazy(pageModules.ClientExperienceWorkspace);
 
 export type UserRole =
   | 'managing_director'
@@ -385,6 +386,7 @@ function StaffApp() {
                   )}
 
                   {/* Petty Cash */}
+                  {user.role !== 'intern' && <Route path="/client-experience" element={<ClientExperienceWorkspace />} />}
                   {(isMD || isExec) && <Route path="/petty-cash" element={<PettyCashDashboard />} />}
 
                   {/* Performance */}

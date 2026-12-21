@@ -1,0 +1,21 @@
+import FeedbackResponse from '../models/clientExperience/feedbackResponseModel';
+import FeedbackRequest from '../models/clientExperience/feedbackRequestModel';
+import { createNotification } from '../services/notifyService';
+
+export const runClientFeedbackReminders = async (now = new Date()) => {
+  const responses: any[] = await FeedbackResponse.find({ nativeVersion: { $exists: true }, 'followUp.required': true, 'followUp.status': { $ne: 'Resolved' }, 'followUp.dueDate': { $lte: new Date(now.getTime() + 86400000) } }).lean();
+  for (const response of responses) {
+    if (!response.followUp?.assignedTo) continue;
+    const link: any = await FeedbackRequest.findById(response.feedbackRequestId).select('clientName requestNumber').lean();
+    if (!link) continue;
+    const overdue = +new Date(response.followUp.dueDate) <= +now;
+    await createNotification({
+      type: 'CLIENT_FEEDBACK_FOLLOW_UP', title: `${overdue ? 'Overdue' : 'Upcoming'} feedback follow-up: ${link.clientName}`,
+      message: `${link.requestNumber} · Please review the client’s concern and record the outcome.`,
+      severity: overdue ? 'warning' : 'info', audienceUserIds: [String(response.followUp.assignedTo)],
+      ...(overdue ? { audienceRoles: ['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant'] } : {}),
+      link: `/client-experience?tab=followups&response=${response._id}`,
+      dedupeKey: `feedback:due:${response._id}:${+new Date(response.followUp.dueDate)}:${response.revision}:${overdue ? 'overdue' : 'upcoming'}`,
+    }, { deferEmailQueue: true });
+  }
+};

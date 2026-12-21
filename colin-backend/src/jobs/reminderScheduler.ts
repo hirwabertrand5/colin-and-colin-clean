@@ -13,6 +13,7 @@ import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
 import { dueReminderThreshold, eventDateTime, formatNotificationTime, reminderHoursFor, appTimezone } from '../utils/notificationTime';
 import { runPettyCashDigest } from './pettyCashDigest';
 import { runBusinessReminders } from './businessReminders';
+import { runClientFeedbackReminders } from './clientFeedbackReminders';
 
 export const matterIsOpen = (matter: any) => Boolean(matter) && !['closed', 'temporarily closed', 'returned to intake', 'paused', 'cancelled', 'archived', 'completed'].includes(String(matter.status || '').toLowerCase());
 const taskIsOpen = (task: any) => !['Completed', 'Closed', 'Cancelled', 'Awaiting Review'].includes(task.status) && !['Completed', 'Closed', 'Awaiting Review'].includes(task.workflowStage) && task.approvalStatus !== 'Pending';
@@ -95,7 +96,7 @@ export const startReminderScheduler = () => {
   const scan = async () => {
     if (scanning || mongoose.connection.readyState !== 1) return;
     scanning = true;
-    try { await runReminderScan(); await runBusinessReminders(); await runPettyCashDigest(); }
+    try { await runReminderScan(); await runBusinessReminders(); await runPettyCashDigest(); await runClientFeedbackReminders(); }
     catch (error: any) { console.error('[reminders] scan failed', error?.message); }
     finally { scanning = false; }
   };

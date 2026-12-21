@@ -138,6 +138,7 @@ function DashboardShell({ user, onLogout, children }: DashboardLayoutProps) {
       ],
     },
     { name: 'Task Management', href: '/tasks', icon: CheckSquare },
+    { name: 'Client Experience', href: '/client-experience', icon: UserCheck, roles: ['managing_director', 'managing_partner', 'executive_managing_partner', 'senior_partner', 'partner', 'executive_partner', 'associate_partner', 'executive_associate_partner', 'executive_assistant', 'senior_executive_assistant', 'associate', 'senior_associate', 'trainee_associate', 'originating_attorney'] },
     { name: 'Calendar & Deadlines', href: '/calendar', icon: CalendarIcon },
     { name: 'Billing & Margins', href: '/billing', icon: DollarSign, roles: ['managing_director', 'managing_partner', 'executive_managing_partner', 'senior_partner', 'partner', 'executive_partner', 'associate_partner', 'executive_associate_partner', 'executive_assistant', 'originating_attorney'] },
     { name: 'Firm Reports', href: '/reports', icon: BarChart3, roles: ['managing_director', 'executive_assistant'] },
@@ -220,15 +221,21 @@ function DashboardShell({ user, onLogout, children }: DashboardLayoutProps) {
       name: 'Clients & Business Development', href: managementView('clients-business-development', 'portfolio'), icon: Users, roles: managementRoles, submenu: [
         {
           name: 'Clients', href: managementView('clients-business-development', 'portfolio'), icon: Users, submenu: ['Client Portfolio', 'Client Financials', 'Client Profitability', 'Client Relationship', 'Client Risk', 'Client Experience']
-            .map((name, index) => managementItem(name, managementView('clients-business-development', `client-${index}`), index === 2 ? ChartNoAxesCombined : index === 4 ? ShieldAlert : Users)),
+            .map((name, index) => managementItem(name, index === 5 ? '/client-experience' : managementView('clients-business-development', `client-${index}`), index === 2 ? ChartNoAxesCombined : index === 4 ? ShieldAlert : Users)),
         },
         {
           name: 'Business Development', href: managementView('clients-business-development', 'prospect-intake'), icon: Network, submenu: ['Prospect & Intake', 'Pipeline', 'Opportunities', 'Proposals & Quotations', 'Conversion', 'Lost Opportunities', 'Referral Sources', 'Revenue Forecast']
             .map((name, index) => managementItem(name, managementView('clients-business-development', `business-${index}`), index === 1 || index === 7 ? ChartNoAxesCombined : index === 5 ? TrendingDown : Network)),
         },
         {
-          name: 'Client Experience', href: managementView('clients-business-development', 'lost-prospect-feedback'), icon: UserCheck, submenu: ['Lost Prospect Feedback', 'Mid-Matter Feedback', 'Matter Completion Feedback', 'Client Satisfaction', 'Complaints', 'Red Flags', 'Follow-Up Actions', 'Client Experience Analytics']
-            .map((name, index) => managementItem(name, managementView('clients-business-development', `experience-${index}`), index === 4 || index === 5 ? ShieldAlert : index === 3 ? Target : UserCheck)),
+          name: 'Client Experience', href: '/client-experience', icon: UserCheck, submenu: [
+            managementItem('Overview', '/client-experience?tab=overview', TrendingUp),
+            managementItem('Feedback Links', '/client-experience?tab=links', Mail),
+            managementItem('Responses', '/client-experience?tab=responses', UserCheck),
+            managementItem('Follow-Up Actions', '/client-experience?tab=followups', ClipboardCheck),
+            managementItem('Complaints', managementView('clients-business-development', 'experience-4'), ShieldAlert),
+            managementItem('Red Flags', managementView('clients-business-development', 'experience-5'), ShieldAlert),
+          ],
         },
       ],
     },

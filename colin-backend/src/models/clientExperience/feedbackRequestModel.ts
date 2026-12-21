@@ -1,9 +1,25 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export type FeedbackRequestStatus = 'Draft' | 'Pending' | 'Sending' | 'Sent' | 'Opened' | 'Completed' | 'Closed' | 'Expired' | 'Cancelled' | 'Email Failed';
-export type FeedbackResponseSource = 'Google Forms' | 'Future Native Survey' | 'API';
+export type FeedbackResponseSource = 'Google Forms' | 'Future Native Survey' | 'Native Survey' | 'API';
 
 export interface IFeedbackRequest extends Document {
+  nativeVersion?: string;
+  clientName?: string;
+  matterLabel?: string;
+  reviewerId?: mongoose.Types.ObjectId;
+  tokenHash?: string;
+  tokenVersion?: number;
+  revokedAt?: Date;
+  introduction?: string;
+  draft?: unknown;
+  draftRevision?: number;
+  draftSavedAt?: Date;
+  emailStatus?: string;
+  emailError?: string;
+  emailLeaseUntil?: Date;
+  emailClaim?: string;
+  activity?: Array<{ action: string; actor: string; detail?: string; at: Date }>;
   requestNumber: string;
   clientId?: mongoose.Types.ObjectId;
   clientType?: 'prospect' | 'matter' | 'client';
@@ -30,6 +46,22 @@ export interface IFeedbackRequest extends Document {
 
 const FeedbackRequestSchema = new Schema<IFeedbackRequest>(
   {
+    nativeVersion: { type: String, index: true },
+    clientName: { type: String, trim: true },
+    matterLabel: { type: String, trim: true },
+    reviewerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    tokenHash: { type: String, select: false },
+    tokenVersion: { type: Number, default: 1 },
+    revokedAt: Date,
+    introduction: { type: String, default: '' },
+    draft: { type: Schema.Types.Mixed, select: false },
+    draftRevision: { type: Number, default: 0 },
+    draftSavedAt: Date,
+    emailStatus: { type: String, enum: ['Not sent', 'Sending', 'Sent', 'Failed'], default: 'Not sent' },
+    emailError: { type: String, default: '' },
+    emailLeaseUntil: Date,
+    emailClaim: { type: String, select: false },
+    activity: [{ action: String, actor: String, detail: String, at: { type: Date, default: Date.now } }],
     requestNumber: { type: String, required: true, trim: true, unique: true, index: true },
     clientId: { type: Schema.Types.ObjectId, default: null, index: true },
     clientType: { type: String, enum: ['prospect', 'matter', 'client'], default: 'prospect', trim: true },
@@ -53,5 +85,7 @@ const FeedbackRequestSchema = new Schema<IFeedbackRequest>(
   },
   { timestamps: true }
 );
+
+FeedbackRequestSchema.index({ tokenHash: 1 }, { unique: true, partialFilterExpression: { tokenHash: { $type: 'string' } } });
 
 export default mongoose.model<IFeedbackRequest>('FeedbackRequest', FeedbackRequestSchema);

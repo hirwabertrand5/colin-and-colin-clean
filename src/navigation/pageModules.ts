@@ -43,6 +43,7 @@ export const pageModules = {
   UserManagement: preloadable(() => import('../components/admin/UserManagement')),
   Settings: preloadable(() => import('../components/admin/Settings')),
   PettyCashDashboard: preloadable(() => import('../components/pettyCash/PettyCashDashboard')),
+  ClientExperienceWorkspace: preloadable(() => import('../components/clientExperience/ClientExperienceWorkspace')),
 };
 
 export type PageModule = keyof typeof pageModules;
@@ -83,5 +84,6 @@ export function navigationPage(href: string, role: string): PageModule | undefin
   if (path === '/admin/users') return 'UserManagement';
   if (path === '/admin/settings') return 'Settings';
   if (path === '/petty-cash') return 'PettyCashDashboard';
+  if (path === '/client-experience') return 'ClientExperienceWorkspace';
   return undefined;
 }

@@ -603,20 +603,21 @@ export const reconcileTerminalProspects = async () => {
   return reconciledCount;
 };
 
-const sendProspectFeedbackEmail = async (prospect: any) => {
+const sendProspectFeedbackEmail = async (prospect: any, req: AuthRequest) => {
   const emailAddress = String(prospect?.contact?.email || '').trim();
   if (!emailAddress) return { ok: false, error: 'Missing prospect email.' };
-
-  const html = buildFeedbackEmailHtml(String(prospect._id));
-  const result = await sendEmailResend([emailAddress], 'Thank you for connecting with Colin & Colin Legal Solutions', html);
-
-  const feedback = await ProspectFeedback.findOne({ prospectId: prospect._id });
-  if (feedback) {
-    feedback.feedbackEmailSentAt = result.ok ? new Date() : undefined as any;
-    await feedback.save();
+  try {
+    const { default: FeedbackRequest } = await import('../models/clientExperience/feedbackRequestModel');
+    const existing = await FeedbackRequest.exists({ prospectId: prospect._id, nativeVersion: { $exists: true }, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
+    if (existing) return { ok: true };
+    const { generateFeedbackLink, sendFeedbackInvitation } = await import('../modules/clientExperience/services/feedbackPortalService');
+    const generated = await generateFeedbackLink({ clientName: prospect.clientName, clientEmail: emailAddress, prospectId: String(prospect._id), feedbackType: 'LOST_PROSPECT_FEEDBACK' }, req);
+    const delivery = await sendFeedbackInvitation(String(generated.link._id), { token: generated.token }, req);
+    return { ok: delivery.sent };
+  } catch {
+    console.error('[client-experience] Prospect invitation could not be prepared.');
+    return { ok: false };
   }
-
-  return result;
 };
 
 export const getAllProspects = async (req: AuthRequest, res: Response) => {
@@ -944,7 +945,7 @@ export const updateProspect = async (req: AuthRequest, res: Response) => {
     }
 
     if (shouldSendFeedbackEmail) {
-      await sendProspectFeedbackEmail(saved);
+      await sendProspectFeedbackEmail(saved, req);
     }
 
     const populated = await Prospect.findById(saved._id)

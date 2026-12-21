@@ -5,6 +5,7 @@ import User from '../models/userModel';
 import NotificationPreferences from '../models/notificationPreferencesModel';
 import Notification from '../models/notificationModel';
 import EmailWebhook from '../models/emailWebhookModel';
+import FeedbackRequest from '../models/clientExperience/feedbackRequestModel';
 import Workflow from '../models/workflowInstanceModel';
 import { ClientIntakeLink, ClientIntakeSubmission } from '../models/digitalIntakeModel';
 import { reminderIsCurrent } from './reminderValidityService';
@@ -79,7 +80,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
   let processed = 0;
   for (; processed < limit; processed++) {
     const claimId = randomUUID();
-    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: { $in: ['intake', 'workflowCompletion', 'deadlineExtensions'] } }), $or: [
+    const delivery = await EmailDelivery.findOneAndUpdate({ ...(notificationsEnabled ? {} : { category: { $in: ['intake', 'clientExperience', 'workflowCompletion', 'deadlineExtensions'] } }), $or: [
       { status: 'pending', nextAttemptAt: { $lte: now } },
       { status: 'processing', leaseUntil: { $lte: now } },
     ] }, { $set: { status: 'processing', claimId, leaseUntil: new Date(now.getTime() + 120000) }, $inc: { attempts: 1 } }, { returnDocument: 'after', sort: { nextAttemptAt: 1 } });
@@ -91,6 +92,8 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
       continue;
     }
     const intake = delivery.category === 'intake' && delivery.intakeLinkId;
+    const feedback = delivery.category === 'clientExperience';
+    const feedbackCurrent = feedback && delivery.feedbackRequestId && await FeedbackRequest.exists({ _id: delivery.feedbackRequestId, completedAt: { $exists: true } });
     const completion = delivery.category === 'workflowCompletion';
     const completionContext = delivery.workflowCompletion;
     const completionCurrent = completion && completionContext?.caseId && completionContext.stepKey && completionContext.approvedAt &&
@@ -103,7 +106,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
     const notification = members ? members[0] : delivery.notificationId ? await Notification.findById(delivery.notificationId).lean() : null;
     const user = delivery.userId ? await User.findById(delivery.userId).select('isActive email').lean() : null;
     const prefs = delivery.userId ? await NotificationPreferences.findOne({ userId: delivery.userId }).lean() : null;
-    if (completion ? !completionCurrent : intake ? !intakeCurrent : !notification || (!members && !(await reminderIsCurrent(notification, now))) || (delivery.userId && (!user || user.isActive === false || user.email !== delivery.to)) || !prefAllows(prefs, delivery.category, notification?.type) || !emailAllowedInRollout(delivery.to)) {
+    if (feedback ? !feedbackCurrent : completion ? !completionCurrent : intake ? !intakeCurrent : !notification || (!members && !(await reminderIsCurrent(notification, now))) || (delivery.userId && (!user || user.isActive === false || user.email !== delivery.to)) || !prefAllows(prefs, delivery.category, notification?.type) || !emailAllowedInRollout(delivery.to)) {
       await EmailDelivery.updateOne(filter, { $set: { status: 'suppressed', lastCode: 'RECIPIENT_OR_PREFERENCES_CHANGED' } });
       continue;
     }

@@ -2,6 +2,16 @@ import mongoose, { Schema, Document } from 'mongoose';
 import type { FeedbackResponseSource } from './feedbackRequestModel';
 
 export interface IFeedbackResponse extends Document {
+  nativeVersion?: string;
+  primaryReasonCategory?: string;
+  primaryReasonDetail?: string;
+  reviewStatus?: string;
+  reviewNotes?: string;
+  reviewedAt?: Date;
+  reviewedBy?: mongoose.Types.ObjectId;
+  revision?: number;
+  complaintId?: mongoose.Types.ObjectId;
+  followUp?: { required: boolean; status: string; assignedTo?: mongoose.Types.ObjectId; dueDate?: Date; resolution?: string; resolvedAt?: Date };
   feedbackRequestId: mongoose.Types.ObjectId;
   submittedAt?: Date;
   overallRating?: number;
@@ -16,16 +26,34 @@ export interface IFeedbackResponse extends Document {
 
 const FeedbackResponseSchema = new Schema<IFeedbackResponse>(
   {
+    nativeVersion: String,
+    primaryReasonCategory: String,
+    primaryReasonDetail: String,
+    reviewStatus: { type: String, enum: ['New', 'Reviewed', 'Follow-up', 'Resolved'], default: 'New' },
+    reviewNotes: { type: String, default: '' },
+    reviewedAt: Date,
+    reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    revision: { type: Number, default: 0 },
+    complaintId: { type: Schema.Types.ObjectId, ref: 'Complaint' },
+    followUp: {
+      required: { type: Boolean, default: false },
+      status: { type: String, enum: ['Open', 'In progress', 'Resolved'], default: 'Open' },
+      assignedTo: { type: Schema.Types.ObjectId, ref: 'User' },
+      dueDate: Date,
+      resolution: { type: String, default: '' },
+      resolvedAt: Date,
+    },
     feedbackRequestId: { type: Schema.Types.ObjectId, ref: 'FeedbackRequest', required: true, unique: true, index: true },
     submittedAt: { type: Date },
-    overallRating: { type: Number },
+    overallRating: { type: Number, min: 1, max: 5 },
     wouldRecommend: { type: Boolean },
     wouldInstructAgain: { type: Boolean },
     comments: { type: String, trim: true },
     rawResponse: { type: String },
-    responseSource: { type: String, enum: ['Google Forms', 'Future Native Survey', 'API'], default: 'API', trim: true },
+    responseSource: { type: String, enum: ['Google Forms', 'Future Native Survey', 'Native Survey', 'API'], default: 'API', trim: true },
   },
   { timestamps: true }
 );
 
+FeedbackResponseSchema.index({ 'followUp.required': 1, 'followUp.status': 1, 'followUp.dueDate': 1 });
 export default mongoose.model<IFeedbackResponse>('FeedbackResponse', FeedbackResponseSchema);

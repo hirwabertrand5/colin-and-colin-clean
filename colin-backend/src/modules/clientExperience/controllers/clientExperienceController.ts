@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { AuthRequest } from '../../../middleware/authMiddleware';
 import type { AuditAction } from '../../../models/auditLogModel';
 import { writeAudit } from '../../../services/auditService';
@@ -9,6 +10,8 @@ import { internalAssessmentService } from '../services/internalAssessmentService
 import { redFlagService } from '../services/redFlagService';
 import { complaintService } from '../services/complaintService';
 import { feedbackDeliveryService } from '../services/feedbackDeliveryService';
+import { authorizedFeedback, canConfigureFeedback, feedbackWorkspace, listFeedbackLinks } from '../services/feedbackPortalService';
+import FeedbackRequest from '../../../models/clientExperience/feedbackRequestModel';
 
 const actorFromReq = (req: AuthRequest) => ({
   userId: req.user?.id,
@@ -60,9 +63,9 @@ export const createTemplate = async (req: AuthRequest, res: Response) => {
   }
 };
 
-export const listRequests = async (_req: AuthRequest, res: Response) => {
+export const listRequests = async (req: AuthRequest, res: Response) => {
   try {
-    const requests = await feedbackRequestService.list();
+    const requests = await listFeedbackLinks(req);
     return res.json(requests);
   } catch (error) {
     console.error('listRequests error', error);
@@ -77,6 +80,9 @@ export const getRequest = async (req: AuthRequest, res: Response) => {
 
     const request = await feedbackRequestService.getById(requestId);
     if (!request) return res.status(404).json({ message: 'Feedback request not found.' });
+    if ((request as any).nativeVersion) {
+      await authorizedFeedback(requestId, req);
+    } else if (!canConfigureFeedback(req) && String(request.createdBy) !== req.user?.id) return res.status(404).json({ message: 'Feedback request not found.' });
     return res.json(request);
   } catch (error) {
     console.error('getRequest error', error);
@@ -86,7 +92,7 @@ export const getRequest = async (req: AuthRequest, res: Response) => {
 
 export const createRequest = async (req: AuthRequest, res: Response) => {
   try {
-    const request = await feedbackRequestService.create({ ...req.body, createdBy: req.user?.id });
+    const request = await feedbackRequestService.create({ requestNumber: `FR-${randomUUID().toUpperCase()}`, feedbackType: String(req.body.feedbackType || ''), clientEmail: String(req.body.clientEmail || ''), status: 'Draft', ...(req.user?.id ? { createdBy: req.user.id } : {}) });
     await writeAudit(buildAuditPayload(req, 'WORKFLOW_INSTANCE_CREATED', 'Client experience feedback request created', request.requestNumber));
     return res.status(201).json(request);
   } catch (error) {
@@ -114,6 +120,10 @@ export const resendRequest = async (req: AuthRequest, res: Response) => {
     const requestId = getRouteParamId(req);
     if (!requestId) return res.status(400).json({ message: 'Feedback request id is required.' });
 
+    const existing = await FeedbackRequest.findById(requestId).lean();
+    if (!existing || (!canConfigureFeedback(req) && String(existing.createdBy) !== req.user?.id)) return res.status(404).json({ message: 'Feedback request not found.' });
+    if (existing.nativeVersion) return res.status(409).json({ message: 'Use Feedback Links to send or regenerate this invitation.' });
+
     const request = await feedbackDeliveryService.resendRequest(requestId, req.user?.id, req.user?.name || 'System');
     return res.status(200).json(request);
   } catch (error: any) {
@@ -127,7 +137,10 @@ export const updateRequest = async (req: AuthRequest, res: Response) => {
     const requestId = getRouteParamId(req);
     if (!requestId) return res.status(400).json({ message: 'Feedback request id is required.' });
 
-    const request = await feedbackRequestService.update(requestId, req.body);
+    const existing = await FeedbackRequest.findById(requestId).lean();
+    if (!existing || (!canConfigureFeedback(req) && String(existing.createdBy) !== req.user?.id)) return res.status(404).json({ message: 'Feedback request not found.' });
+    if (existing.nativeVersion) return res.status(409).json({ message: 'Use the Client Experience workspace to manage this invitation.' });
+    const request = await feedbackRequestService.update(requestId, { status: req.body.status });
     if (!request) return res.status(404).json({ message: 'Feedback request not found.' });
     return res.json(request);
   } catch (error) {
@@ -136,9 +149,9 @@ export const updateRequest = async (req: AuthRequest, res: Response) => {
   }
 };
 
-export const listResponses = async (_req: AuthRequest, res: Response) => {
+export const listResponses = async (req: AuthRequest, res: Response) => {
   try {
-    const responses = await feedbackResponseService.list();
+    const { responses } = await feedbackWorkspace(req);
     return res.json(responses);
   } catch (error) {
     console.error('listResponses error', error);

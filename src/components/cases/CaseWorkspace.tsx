@@ -99,6 +99,7 @@ import {
 } from '../../utils/workflowDeadline';
 import { orderWorkflowSteps } from '../../utils/workflowOrder';
 import { uploadedFileUrl, handleRestrictedIntakeDownload } from '../../services/apiConfig';
+import ClientExperienceWorkspace from '../clientExperience/ClientExperienceWorkspace';
 
 const getToken = () => localStorage.getItem('token');
 
@@ -1319,6 +1320,7 @@ const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ userRole }) => {
 
             // ✅ NEW: Client Reports (MD/Exec only)
             ...(canManageCase ? [{ id: 'reports', label: 'Client Reports', icon: FileText }] : []),
+            ...(userRole !== 'intern' ? [{ id: 'clientExperience', label: 'Client Experience', icon: FileText }] : []),
 
             { id: 'audit', label: 'Audit Log', icon: Clock },
           ].map((tab) => {
@@ -1875,6 +1877,7 @@ const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ userRole }) => {
 
       {/* ✅ Client Reports (MD/Exec only) */}
       {activeTab === 'reports' && canManageCase && <CaseClientReportsTab caseData={caseData} canManage={canManageCase} />}
+      {activeTab === 'clientExperience' && caseData?._id && <ClientExperienceWorkspace embedded matterId={caseData._id} clientName={caseData.reporting?.reportTemplate?.clientName || caseData.clientContacts?.find(contact => contact.isPrimary)?.name || caseData.clientContacts?.[0]?.name || caseData.parties} clientEmail={caseData.reporting?.reportTemplate?.clientEmail || caseData.clientContacts?.find(contact => contact.isPrimary)?.email || caseData.clientContacts?.[0]?.email} />}
 
       {/* Add Task Modal */}
       {showAddTask && canAssignTasks && (

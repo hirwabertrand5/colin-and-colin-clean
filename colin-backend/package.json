@@ -2,6 +2,7 @@
   "name": "colin-backend",
   "version": "1.0.0",
   "scripts": {
+    "verify:client-experience": "npm run build && node dist/scripts/verifyClientFeedback.js --ui",
     "verify:deadline-extensions": "npm run build && node dist/scripts/verifyDeadlineExtensionRequests.js --ui",
     "verify:productivity": "tsx scripts/verifyProductivityReport.ts",
     "verify:finance-workspace": "npm run build && node dist/scripts/verifyFinanceWorkspace.js",
