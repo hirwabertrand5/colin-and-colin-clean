@@ -3,6 +3,8 @@ import { authenticate, authorize } from '../middleware/authMiddleware';
 import { getFirmReports, getMyProductivityEarningsReport } from '../controllers/firmReportsController';
 import { getProfitabilityReport } from '../controllers/profitabilityController';
 import { getStaffEarningsReport } from '../controllers/staffEarningsController';
+import { getFirmStaffActivity } from '../controllers/firmStaffActivityController';
+import { getStaffPerformance } from '../controllers/staffPerformanceController';
 
 const router = express.Router();
 
@@ -66,5 +68,8 @@ router.get(
   authorize(MANAGEMENT_REPORT_ROLES),
   getStaffEarningsReport
 );
+
+router.get('/reports/staff-activity', authenticate, authorize(MANAGEMENT_REPORT_ROLES), getFirmStaffActivity);
+router.get('/reports/staff-performance', authenticate, authorize(MANAGEMENT_REPORT_ROLES), getStaffPerformance);
 
 export default router;

@@ -439,6 +439,8 @@ const WorkflowInstanceSchema = new Schema<IWorkflowInstance>(
   { timestamps: true, optimisticConcurrency: true }
 );
 
+WorkflowInstanceSchema.index({ 'steps.completedAt': 1, caseId: 1 });
+
 WorkflowInstanceSchema.pre('save', async function () {
   if (!this.$locals.activityRatesUnchanged && (this.isNew || this.isModified('steps'))) await (await import('../services/earningSnapshotService')).captureActivityRates(this, true);
 });

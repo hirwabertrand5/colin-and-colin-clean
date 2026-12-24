@@ -439,5 +439,6 @@ ProspectSchema.index({ assignedTo: 1, isActive: 1 });
 ProspectSchema.index({ isActive: 1, isTemporarilyClosed: 1, dateReceived: -1 });
 ProspectSchema.index({ temporaryClosedMatterId: 1 });
 ProspectSchema.index({ dateReceived: -1 });
+ProspectSchema.index({ createdAt: 1, createdBy: 1 });
 
 export default mongoose.model<IProspect>('Prospect', ProspectSchema);

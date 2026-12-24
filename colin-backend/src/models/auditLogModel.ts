@@ -1,5 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import { assignAuditActor, pruneAuditActor } from '../utils/auditRetention';
+import { captureFirmActivity } from '../services/firmActivityService';
 
 export type AuditAction =
   | 'USER_TPA_CHANGED'
@@ -110,12 +111,15 @@ AuditLogSchema.pre('validate', async function () {
   await assignAuditActor(this, this.$session());
 });
 AuditLogSchema.post('save', async function (doc) {
+  await captureFirmActivity([doc], doc.$session());
   await pruneAuditActor(doc.constructor as mongoose.Model<any>, doc.actorKey!, doc.$session());
 });
 AuditLogSchema.pre('insertMany', async function (docs: any[], options: any) {
   for (const doc of docs) await assignAuditActor(doc, options?.session || null);
 });
 AuditLogSchema.post('insertMany', async function (docs: any) {
+  // insertMany shares a session across the batch; preserve the source transaction.
+  if (docs.length) await captureFirmActivity(docs, docs[0].$session?.() || null);
   const actors = new Map<string, mongoose.ClientSession | null>();
   for (const doc of docs) actors.set(doc.actorKey!, doc.$session?.() || null);
   for (const [key, session] of actors) await pruneAuditActor(this as mongoose.Model<any>, key, session);

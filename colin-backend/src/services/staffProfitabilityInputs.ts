@@ -20,14 +20,15 @@ const hasStepActivity = { $or: [
 ] };
 
 /** Keep the shared earnings engine, but load histories only for work in this window. */
-export async function loadStaffProfitabilityInputs(period: ResolvedReportRange | null, from: Date, to: Date): Promise<any[]> {
+export async function loadStaffProfitabilityInputs(period: ResolvedReportRange | null, from: Date, to: Date,
+  selected?: { caseIds: any[]; users: any[] }): Promise<any[]> {
   const inWindow = { $gte: from, $lte: to };
   const completedChecklist = { 'checklist.0': { $exists: true }, checklist: { $not: { $elemMatch: { completed: { $ne: true } } } } };
   const [matters, users, workflowCaseIds, taskCaseIds] = await Promise.all([
-    Case.find().select('_id assignedTo caseAssignments assignmentHandoverHistory.role assignmentHandoverHistory.previousAssignee assignmentHandoverHistory.nextAssignee assignmentHandoverHistory.changedAt status caseNo budget createdAt updatedAt workflowProgress.status workflowProgress.percent workflowProgress.currentStepDueAt workflowProgress.nextDueAt workflowProgress.plannedValue workflowProgress.completedValue caseManagement.qualityScore workflowTemplateId').batchSize(500).lean(),
-    User.find({ isActive: { $ne: false }, ...(period ? { createdAt: { $lt: period.toExclusive } } : {}) }).select('name role tpaHistory').lean(),
-    WorkflowInstance.distinct('caseId', period ? { 'steps.completedAt': inWindow } : {}),
-    Task.distinct('caseId', period ? { $and: [
+    Case.find(selected ? { _id: { $in: selected.caseIds } } : {}).select('_id assignedTo caseAssignments assignmentHandoverHistory.role assignmentHandoverHistory.previousAssignee assignmentHandoverHistory.nextAssignee assignmentHandoverHistory.changedAt status caseNo budget createdAt updatedAt workflowProgress.status workflowProgress.percent workflowProgress.currentStepDueAt workflowProgress.nextDueAt workflowProgress.plannedValue workflowProgress.completedValue caseManagement.qualityScore workflowTemplateId').batchSize(500).lean(),
+    selected ? Promise.resolve(selected.users) : User.find({ isActive: { $ne: false }, ...(period ? { createdAt: { $lt: period.toExclusive } } : {}) }).select('name role tpaHistory').lean(),
+    selected ? Promise.resolve(selected.caseIds) : WorkflowInstance.distinct('caseId', period ? { 'steps.completedAt': inWindow } : {}),
+    selected ? Promise.resolve([]) : Task.distinct('caseId', period ? { $and: [
       { $or: [{ completedAt: inWindow }, { completedAt: null, updatedAt: inWindow }] },
       { $or: [{ status: 'Completed' }, completedChecklist] },
     ] } : {}),

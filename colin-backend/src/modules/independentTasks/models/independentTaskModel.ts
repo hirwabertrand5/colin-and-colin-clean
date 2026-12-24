@@ -141,5 +141,6 @@ const IndependentTaskSchema = new Schema<IIndependentTask>(
 
 IndependentTaskSchema.index({ status: 1, dueDate: 1 });
 IndependentTaskSchema.index({ assignee: 1, dueDate: 1 });
+IndependentTaskSchema.index({ status: 1, completedAt: 1 });
 
 export default mongoose.model<IIndependentTask>('IndependentTask', IndependentTaskSchema);

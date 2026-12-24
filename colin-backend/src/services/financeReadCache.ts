@@ -8,7 +8,8 @@ const MAX_ENTRIES = 24;
 /** Share in-flight reads as well as completed snapshots. Never cache failures.
  * Expiry starts after completion so a slow cold read cannot duplicate itself.
  */
-export function readFinanceCache<T>(key: string, load: () => PromiseLike<T>): Promise<T> {
+export function readFinanceCache<T>(key: string, load: () => PromiseLike<T>, refresh = false): Promise<T> {
+  if (refresh && !entries.get(key)?.pending) entries.delete(key);
   const cached = entries.get(key);
   if (cached && (cached.pending || cached.expires > Date.now())) {
     entries.delete(key); entries.set(key, cached);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import ProductivityReportContent from './ProductivityReportContent';
+import { StaffActivityReport, StaffPerformanceReport } from './StaffReports';
 import './firmReports.css';
 import { Download, FileText, BarChart3, TrendingUp, Users, Search, ArrowUpDown, RefreshCw } from 'lucide-react';
 import { UserRole } from '../../App';
@@ -20,7 +21,9 @@ type FirmReportTab =
   | 'cases'
   | 'clientProfitability'
   | 'staffRevenue'
-  | 'staffProfitability';
+  | 'staffProfitability'
+  | 'staffActivity'
+  | 'staffPerformance';
 
 const REPORT_TABS: readonly {
   readonly id: FirmReportTab;
@@ -34,6 +37,8 @@ const REPORT_TABS: readonly {
   { id: 'clientProfitability', label: 'Client Profitability', icon: TrendingUp },
   { id: 'staffRevenue', label: 'Staff Revenue Attribution', icon: Users },
   { id: 'staffProfitability', label: 'Staff Profitability', icon: TrendingUp },
+  { id: 'staffActivity', label: 'Staff Activity Trails', icon: FileText },
+  { id: 'staffPerformance', label: 'Performance Rankings', icon: TrendingUp },
 ];
 
 const ALL_REPORT_TABS: readonly FirmReportTab[] = REPORT_TABS.map((t) => t.id);
@@ -110,6 +115,7 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
   const initialTab: FirmReportTab =
     defaultTab && allowedTabs.includes(defaultTab) ? defaultTab : allowedTabs[0];
   const [selectedReport, setSelectedReport] = useState<FirmReportTab>(initialTab);
+  const isStaffReport = selectedReport === 'staffActivity' || selectedReport === 'staffPerformance';
   const [dateRange, setDateRange] = useState<FirmReportRange>('ytd');
   const [dateBasis, setDateBasis] = useState<FirmReportDateBasis>('invoiceDate');
   const [teamMembers, setTeamMembers] = useState<User[]>([]);
@@ -140,6 +146,13 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
     && (!selectedMemberId || !!data.selectedMember);
 
   const reportTypes = REPORT_TABS.filter((type) => allowedTabs.includes(type.id));
+  const selectReport = (tab: FirmReportTab) => {
+    if (tab !== 'staffActivity' && tab !== 'staffPerformance'
+      && teamMembers.some(member => member._id === selectedMemberId && member.isActive === false)) {
+      setSelectedMemberId(undefined);
+    }
+    setSelectedReport(tab);
+  };
 
   useEffect(() => {
     if (!canAccess(userRole)) return;
@@ -147,7 +160,7 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
     let mounted = true;
     (async () => {
       try {
-        const users = await getStaffUsers();
+        const users = await getStaffUsers({ includeInactive: true });
         if (!mounted) return;
         setTeamMembers(users);
       } catch {
@@ -163,6 +176,8 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
 
   useEffect(() => {
     if (!canAccess(userRole)) return;
+
+    if (isStaffReport) { setLoading(false); return; }
 
     if (dateRange === 'custom' && (!customFrom || !customTo)) {
       setData(null);
@@ -199,7 +214,7 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
     return () => {
       mounted = false;
     };
-  }, [userRole, dateRange, dateBasis, selectedMemberId, customFrom, customTo, refreshToken, reportFilterKey]);
+  }, [userRole, dateRange, dateBasis, selectedMemberId, customFrom, customTo, refreshToken, reportFilterKey, isStaffReport]);
 
   // New period/report/member/data → back to page 1 of the metrics table.
   useEffect(() => {
@@ -770,25 +785,27 @@ export default function FirmReports({ userRole, title, tabs, defaultTab }: FirmR
     <div className="firm-reports">
       <header>
         <div className="fr-page-heading">
-          <div><span className="fr-eyebrow">Firm performance</span><h1>{title ?? 'Firm Reports'}</h1><p className="fr-period">{loading ? 'Loading...' : data ? data.range.from === '0001-01-01' ? 'All time' : `${data.range.from} to ${data.range.to}` : 'Reports & analytics'}</p></div>
-          <div className="fr-header-actions">{selectedReport === 'productivity' && <button className="fr-refresh" disabled={!canExportReport} onClick={() => void exportProductivityReport('pdf', productivityExportOptions()).catch(error => setError(error?.message || 'Failed to export PDF.'))}><FileText size={15} />PDF</button>}<button className="fr-refresh" aria-label="Refresh report" disabled={loading} onClick={() => setRefreshToken(value => value + 1)}><RefreshCw size={15} />Refresh</button><button className="fr-export" onClick={() => void exportWorkbook()} disabled={!canExportReport}><Download size={15} />Export report</button></div>
+          <div><span className="fr-eyebrow">Firm performance</span><h1>{title ?? 'Firm Reports'}</h1><p className="fr-period">{isStaffReport ? (selectedReport === 'staffActivity' ? 'Staff activity in the latest two months' : 'Performance by completion period') : loading ? 'Loading...' : data ? data.range.from === '0001-01-01' ? 'All time' : `${data.range.from} to ${data.range.to}` : 'Reports & analytics'}</p></div>
+          <div className="fr-header-actions">{selectedReport === 'productivity' && <button className="fr-refresh" disabled={!canExportReport} onClick={() => void exportProductivityReport('pdf', productivityExportOptions()).catch(error => setError(error?.message || 'Failed to export PDF.'))}><FileText size={15} />PDF</button>}<button className="fr-refresh" aria-label="Refresh report" disabled={loading} onClick={() => setRefreshToken(value => value + 1)}><RefreshCw size={15} />Refresh</button>{!isStaffReport && <button className="fr-export" onClick={() => void exportWorkbook()} disabled={!canExportReport}><Download size={15} />Export report</button>}</div>
         </div>
         <div className="fr-filter-bar">
           <label>Reporting period<select aria-label="Reporting period" value={dateRange} onChange={event => setDateRange(event.target.value as FirmReportRange)}>{Object.entries(RANGE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          <label>Team member<select aria-label="Team member" value={selectedMemberId || ''} onChange={event => setSelectedMemberId(event.target.value || undefined)}><option value="">All team members</option>{teamMembers.map(member => <option key={member._id} value={member._id}>{member.name} ({member.role.replace(/_/g, ' ')})</option>)}</select></label>
-          {selectedReport !== 'productivity' && <label>Date basis<select aria-label="Date basis" value={dateBasis} onChange={event => setDateBasis(event.target.value as FirmReportDateBasis)}>{Object.entries(DATE_BASIS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+          <label>Team member<select aria-label="Team member" value={selectedMemberId || ''} onChange={event => setSelectedMemberId(event.target.value || undefined)}><option value="">All team members</option>{teamMembers.filter(member => isStaffReport || member.isActive !== false).map(member => <option key={member._id} value={member._id}>{member.name} ({member.role.replace(/_/g, ' ')})</option>)}</select></label>
+          {selectedReport !== 'productivity' && !isStaffReport && <label>Date basis<select aria-label="Date basis" value={dateBasis} onChange={event => setDateBasis(event.target.value as FirmReportDateBasis)}>{Object.entries(DATE_BASIS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
           {dateRange === 'custom' && <><label>From<input type="date" value={customFrom} onChange={event => setCustomFrom(event.target.value)} /></label><label>To<input type="date" min={customFrom || undefined} value={customTo} onChange={event => setCustomTo(event.target.value)} /></label></>}
         </div>
-        {error && <div role="alert" className="mb-4 p-4 border border-red-200 bg-red-50 text-red-700 rounded">{error}</div>}
-        <nav className="fr-tabs" aria-label="Report tabs">{reportTypes.map(type => { const Icon = type.icon; return <button key={type.id} onClick={() => setSelectedReport(type.id)} aria-current={selectedReport === type.id ? 'page' : undefined}><Icon />{type.label}</button>; })}</nav>
+        {error && !isStaffReport && <div role="alert" className="mb-4 p-4 border border-red-200 bg-red-50 text-red-700 rounded">{error}</div>}
+        <nav className="fr-tabs" aria-label="Report tabs">{reportTypes.map(type => { const Icon = type.icon; return <button key={type.id} onClick={() => selectReport(type.id)} aria-current={selectedReport === type.id ? 'page' : undefined}><Icon />{type.label}</button>; })}</nav>
       </header>
 
       {/* Loading empty state */}
-      {loading && !data ? (
+      {loading && !data && !isStaffReport ? (
         <div className="bg-white border border-gray-200 rounded-lg p-6 text-gray-600">Loading report…</div>
       ) : null}
 
       {/* Report Content */}
+      {selectedReport === 'staffActivity' && <StaffActivityReport range={dateRange} from={dateRange === 'custom' ? customFrom : undefined} to={dateRange === 'custom' ? customTo : undefined} teamMemberId={selectedMemberId} refreshToken={refreshToken} />}
+      {selectedReport === 'staffPerformance' && <StaffPerformanceReport range={dateRange} from={dateRange === 'custom' ? customFrom : undefined} to={dateRange === 'custom' ? customTo : undefined} teamMemberId={selectedMemberId} refreshToken={refreshToken} />}
       {selectedReport === 'overview' && (
         <div className="space-y-6">
           {/* Key Metrics */}

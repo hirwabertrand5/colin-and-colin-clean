@@ -16,6 +16,7 @@ import Task from '../models/taskModel';
 import Invoice from '../models/invoiceModel';
 import Ledger from '../models/staffEarningsLedgerModel';
 import AuditLog from '../models/auditLogModel';
+import FirmActivity from '../models/firmStaffActivityModel';
 import { computeCaseEarnedFees } from '../utils/caseEarnedFees';
 import { buildRoleByName } from '../utils/workflowPercentages';
 import { resolveTpaRate } from '../utils/tpaRates';
@@ -157,6 +158,9 @@ async function main() {
     assert.equal(paid.tpaPercent, 3); assert(paid.earnedFee > 0); assert(paid.inputHistory.length > 0);
     assert.equal(await Ledger.countDocuments({ caseId: delegated.matter._id, staffKey: 'tpa staff' }), 1);
     assert(await AuditLog.countDocuments({ caseId: delegated.matter._id, action: 'EARNING_SNAPSHOT_REFRESHED' }) > 0);
+    const activity = await FirmActivity.findOne({ caseId: delegated.matter._id, action: 'EARNING_SNAPSHOT_REFRESHED', staffUserId: staff._id }).lean();
+    assert(activity, 'Automatic earnings correction identifies the actual employee in Firm Reports');
+    assert.equal(activity.staffName, staff.name); assert.equal(activity.automated, true);
     pass('Delegated work retains its activity-time rate across later collection; prior inputs remain auditable and earnings are not duplicated');
 
     const before = await configuration();

@@ -59,7 +59,9 @@
     "normalize:currency:apply": "tsx src/scripts/normalizeRwfCurrency.ts --apply",
     "reset:password": "tsx src/scripts/resetUserPassword.ts",
     "verify:digital-intake": "npm run build && node dist/scripts/verifyDigitalIntake.js",
-    "verify:email-branding": "npm run build && node dist/scripts/verifyEmailBranding.js"
+    "verify:email-branding": "npm run build && node dist/scripts/verifyEmailBranding.js",
+    "verify:firm-staff-reports": "npm run build && node dist/scripts/verifyFirmStaffReports.js --ui",
+    "verify:staff-performance-speed": "npm run build && node dist/scripts/verifyStaffPerformanceSpeed.js"
   },
   "dependencies": {
     "@types/cors": "^2.8.17",

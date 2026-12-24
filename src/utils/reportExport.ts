@@ -89,8 +89,9 @@ export const exportTablePdf = async <T>(params: TableReportParams<T>): Promise<v
     `Generated At: ${new Date().toLocaleString()}`,
   ].filter(Boolean);
   metaLines.forEach((line) => {
-    doc.text(10, metaY, line);
-    metaY += 4;
+    const lines = doc.splitTextToSize(line, 277);
+    doc.text(lines, 10, metaY);
+    metaY += lines.length * 4;
   });
   doc.setFontSize(9);
   doc.setTextColor(40);

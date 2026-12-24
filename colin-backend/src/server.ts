@@ -16,10 +16,14 @@ import AuditLog from './models/auditLogModel';
 import FeedbackRequest from './models/clientExperience/feedbackRequestModel';
 import FeedbackResponse from './models/clientExperience/feedbackResponseModel';
 import { enforceAuditRetention } from './utils/auditRetention';
+import FirmStaffActivity, { FirmReportState } from './models/firmStaffActivityModel';
+import { backfillFirmActivity } from './services/firmActivityService';
 
 const PORT = process.env.PORT || 5000;
 
 connectDB().then(async () => {
+  await Promise.all([FirmStaffActivity.init(), FirmReportState.init()]);
+  await backfillFirmActivity(AuditLog);
   await enforceAuditRetention(AuditLog, true);
   // Do not start concurrent scanners/delivery workers before their unique guards exist.
   await Promise.all([Notification.init(), EmailDelivery.init(), EmailWebhook.init(), FeedbackRequest.init(), FeedbackResponse.init()]);

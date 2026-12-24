@@ -41,4 +41,5 @@ const DocumentSchema = new Schema<ICaseDocument>(
   { timestamps: true }
 );
 
+DocumentSchema.index({ createdAt: 1, uploadedBy: 1 });
 export default mongoose.model<ICaseDocument>('Document', DocumentSchema);

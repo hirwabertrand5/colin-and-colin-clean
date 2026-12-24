@@ -62,4 +62,5 @@ const ClientReportSchema = new Schema<IClientReport>(
   { timestamps: true }
 );
 
+ClientReportSchema.index({ status: 1, trigger: 1, createdAt: 1, generatedByUserId: 1 });
 export default mongoose.model<IClientReport>('ClientReport', ClientReportSchema);
