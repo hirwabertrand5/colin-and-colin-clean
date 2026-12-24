@@ -1,8 +1,8 @@
 # Productivity report reconciliation
 
-The report's headline **Fees Earned** uses the same payment-period calculation as the dashboard. Its default earnings detail includes allocations funded by Paid invoices received in the period, including actions completed earlier. Completed work is counted separately by Key Action completion date in the firm timezone (`APP_TIMEZONE`, default `Africa/Kigali`).
+The Productivity report's headline **Fees Earned**, record dates and PDF/Excel downloads use the selected **Key Action completion period** in the firm timezone (`APP_TIMEZONE`, default `Africa/Kigali`). A custom November 25 to December 22 range includes both boundary days and excludes October work, even if that earlier work was paid during the selected period.
 
-The dashboard and report use Paid invoices received in the period (`paidAt`, with `updatedAt` for legacy invoices), the same `computeCaseEarnedFees` engine, recorded TPA rates, and current scores. Both pages show cents. The default earnings detail and the headline sum to the same amount. Selecting **Completed work** displays a separate valuation using current all-time collections and scores; that valuation is not the period's Fees Earned and is not a historical snapshot of the balance or quality score at completion.
+The earnings view includes funded work completed in the selected range, valued using current all-time Paid collections linked to each matter, recorded TPA rates and current scores. The completed-work view additionally includes unpaid work. This is a current valuation of selected-period work, not a historical snapshot of its value at completion. The financial dashboard continues to use payment dates (`paidAt`, with `updatedAt` for legacy invoices); its unchanged figures appear only in a collapsed, explicitly labelled comparison and are excluded from Productivity downloads.
 
 | Value | Source and meaning |
 | --- | --- |
@@ -12,24 +12,25 @@ The dashboard and report use Paid invoices received in the period (`paidAt`, wit
 | Sections completed | Every step in the section completed; date is the latest completion |
 | Whole matters completed | Distinct completed workflows whose final action completed in the period |
 | Contract and progress value | Matter financial settings and effective workflow percentages |
-| Collected action base for earnings | Contract × action percentage, proportionally capped by linked Paid invoice collections received in the selected period |
+| Collected action base for earnings | Contract value times action percentage, proportionally capped by current all-time Paid collections linked to the matter; actions are selected by completion date |
 | Quality | Case Management quality review; completed task quality scores are a legacy fallback |
 | Timeliness | Shared Case Workspace work-event scoring rules |
 | TPA | Recorded activity rate, then applicable user rate history |
 | Fees | Action base × TPA × timeliness × quality; row rounding reconciles to shared matter earnings |
-| Completed-work valuation | Valuation of actions completed in the period using all-time collections; available in the separate Completed work detail view |
+| Completed-work valuation | Current valuation of all actions completed in the period, including unpaid work and explicitly pending scores |
 | Matter reference | Court case number where present; transactional matters without a number display their parties and remain linked by matter ID |
 
 Bases are counted once per action. Fees add across the contributor role records. Pending fees are excluded from calculated totals and counted explicitly. A total with no calculated fees stays pending. Recorded zero scores produce a calculated zero fee; missing scores remain null. Quality scores and financial allocations are never invented to clear an exception.
 
-The default Earnings view can be changed to Completed work. Both views retain the full table: date/time, staff and role, matter/parties, Key Action and section/percentage, collected base and matter payments, TPA, timeliness and status, quality and source, formula, fee and allocation/review status with billing links. Search, sorting, pagination, issue filters and Excel exports remain available. The overview retains work counts, pending reviews, averages, zero allocations, missing matter details, the dashboard comparison and contribution reconciliation. Source definitions are collapsed. Work counts remain based on completion dates when switching detail views.
+The default Earnings view shows funded completed work; Completed work shows all work completed within the same dates. Both retain the full table, search, numeric sorting, pagination and issue filters. Headline totals and exports share the same scoped selectors. Missing reviews remain pending and recorded zero scores remain zero. Payment-period earnings are kept separate from the selected completion-period valuation.
 
-The staff dashboard's financial contribution section includes a **Productivity Report** tab. It loads only the authenticated member's `/reports/my-productivity` data, on demand, and follows the dashboard's applied period. All time is requested explicitly; incomplete or invalid custom dates keep the previous applied period. Its overview, records, search, issue filters, numeric sorting, pagination and export definitions are shared with Firm Reports. Both surfaces support Excel and PDF exports with every matching row across pages, in table order, retaining cents, zero scores and pending fees. Exports include the period, member, detail view, filters, sort, filtered totals, calculation sources and reconciliation. Period changes cancel obsolete requests, failures disable export, and dashboard refresh also reloads the personal report. Dashboard preset labels now use the same definitions as Firm Reports (Today, Last 7 Days and This Month).
+The staff dashboard's financial contribution section includes a **Productivity Report** tab. It loads only the authenticated member's `/reports/my-productivity` data, on demand, and follows the dashboard's applied period. The main Financial Contribution tab keeps its payment-date calculation. Productivity shares the same completion-period selectors, overview, records and exports as Firm Reports. Downloads include every matching record across pages, preserve table order and cents, and recheck dates and canonical work values before export. Incomplete or invalid custom dates do not replace the applied range; stale or failed requests cannot be exported.
 
 ## Verification
 
 - `npm.cmd --prefix colin-backend run verify:productivity`: isolated fixtures, real dashboard/personal/management report handlers, identical headline and detail fees, earlier work paid in-period, work paid outside the period, Kigali boundaries, missing data, zero scores, deleted and undated actions, and role deduplication. No database connection.
-- `node scripts/verify-productivity-ui.cjs`: synthetic API responses, firm/personal display parity, desktop/mobile rendering, applied/custom periods, filters, search, sorting, pagination, links, Excel/PDF contents, refresh, pending/empty/error states and obsolete responses. No production API connection.
+- `node scripts/verify-productivity-ui.cjs --unit`: exact Nov 25/Dec 22 Kigali boundaries, earlier/later/undated exclusions, legacy payment-row rejection, canonical financial values, zero/pending fees, role deduplication, all-time and DST checks.
+- `node scripts/verify-productivity-ui.cjs`: synthetic API responses for firm/personal parity, selected periods, filtering, sorting, pagination, actual PDF/Excel contents, refresh/error/stale states and desktop/mobile rendering. No production API connection.
 - Frontend and backend production builds.
 
 For a read-only live comparison, run `colin-backend/node_modules/.bin/tsx.cmd colin-backend/scripts/auditProductivityFees.ts STAFF_NAME FROM_DATE TO_DATE`. It loads the configured database connection and compares dashboard, personal report, management report and detail totals without writing records or indexes. Review zero-allocation reasons against billing and workflow percentages; obtain missing quality reviews from authorized reviewers and correct missing references on source matters. The reporting changes do not backfill production data.

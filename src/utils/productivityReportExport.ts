@@ -1,6 +1,7 @@
 import type { MyProductivityEarningsResponse } from '../services/firmReportsService';
 import { PRODUCTIVITY_LABELS as labels } from '../constants/productivityLabels';
 import { downloadWorkbook, type ExcelSheetDefinition } from './excelExport';
+import { getProductivityScope, scopedProductivityExportRows } from './productivityReportScope';
 
 type Row = NonNullable<MyProductivityEarningsResponse['productivityRows']>[number];
 export type ProductivityExportOptions = {
@@ -20,7 +21,11 @@ const numbered = (rows: unknown[][]) => rows.map((row, index) => [index + 1, ...
 
 /** Both report surfaces export the same records, definitions and precision. */
 export function buildProductivityExport(options: ProductivityExportOptions): ExcelSheetDefinition {
-  const { data, rows, view, periodLabel, issue, search, sortKey, sortDir } = options;
+  const { data, view, periodLabel, issue, search, sortKey, sortDir } = options;
+  const rows = scopedProductivityExportRows(data, options.rows, view);
+  const scope = getProductivityScope(data);
+  const work = scope.completedSummary;
+  const earnings = scope.earningsSummary;
   const summary = data.productivitySummary;
   const comparison = data.productivityReconciliation;
   const scored = rows.filter(row => row.feeEarned != null);
@@ -33,10 +38,10 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
         rows: numbered([
           ['Selected Staff Member', data.selectedMember?.name || 'All team members'],
           ['Selected Period', data.range.from === '0001-01-01' ? 'All time' : `${periodLabel} (${data.range.from} to ${data.range.to})`],
-          ['Work date basis', 'Key Action completion date'],
-          ['Earnings date basis', comparison?.dashboardFeeBasis || 'Paid invoice payment date'],
-          ['Detail view', view === 'earnings' ? `${labels.feesEarned} · ${labels.paymentDate}` : `${labels.keyActionsCompleted} · ${labels.taskDate}`],
-          ['Detail collected base source', view === 'earnings' ? 'Paid invoices received in selected period, allocated through the Case Workspace earnings engine' : comparison?.collectionBasis || 'Linked Paid invoices'],
+          ['Work and earnings date basis', 'Key Action completion date; selected dates are inclusive in the firm timezone'],
+          ['Detail view', view === 'earnings' ? `${labels.feesEarned} · ${labels.taskDate}` : `${labels.keyActionsCompleted} · ${labels.taskDate}`],
+          ['Details included', view === 'earnings' ? 'Funded work completed within the selected dates' : 'All work completed within the selected dates'],
+          ['Detail collected base source', comparison?.collectionBasis || 'Current confirmed Paid collections linked to each matter, with recorded scores and TPA'],
           ['Timezone', comparison?.timeZone || 'Africa/Kigali'],
           ['Detail issue filter', issue], ['Detail search', search || 'None'],
           ['Detail sort', sortKey ? `${sortKey} (${sortDir})` : 'Report order'],
@@ -48,35 +53,22 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
       {
         title: 'Productivity Summary', headers: ['#', 'Metric', 'Value'],
         rows: numbered([
-          [labels.keyActionsChecked, comparison?.selectedPeriod.keyActionsChecked ?? 'Unavailable'],
-          [labels.keyActionsCompleted, summary?.keyActionsCompleted ?? 0],
-          [labels.keyActionRecords, summary?.contributionRecords ?? data.productivityRows?.length ?? 0],
+          [labels.keyActionsCompleted, work.keyActionsCompleted],
+          [labels.keyActionRecords, work.contributionRecords],
           [labels.mattersCompleted, summary?.completedTasks ?? 0],
-          ['Collected base for payment-period earnings', money(summary?.totalTaskFeeCollected ?? 0)],
-          ['Fees Earned · Payment date', nullableMoney(comparison ? comparison.selectedPeriod.feesEarned : summary?.totalFeeEarned)],
-          [`${labels.staffEarnedFees} · ${labels.taskDate}`, nullableMoney(summary?.completedWorkFeeValue)],
-          ['Pending Quality Scores', summary?.pendingQualityScores ?? 0],
-          ['Pending Timeliness Scores', summary?.pendingTimelinessScores ?? 0],
-          ['Payment-period earning records pending', data.productivityEarningsSummary?.pendingFeeRecords ?? 0],
-          [labels.zeroBase, summary?.zeroAllocationActions ?? 0],
-          [labels.missingReferences, summary?.missingMatterReferences ?? 0],
-          ['Average Quality Score', percent(summary?.averageQualityScore)],
-          ['Average Timeliness Score', percent(summary?.averageTimelinessScore)],
+          ['Collected base for selected-period completed work', money(earnings.totalTaskFeeCollected)],
+          [`${labels.feesEarned} · ${labels.taskDate}`, nullableMoney(earnings.totalFeeEarned)],
+          ['Pending Quality Scores', work.pendingQualityScores],
+          ['Pending Timeliness Scores', work.pendingTimelinessScores],
+          ['Funded earning records pending', earnings.pendingFeeRecords],
+          [labels.zeroBase, work.zeroAllocationActions],
+          [labels.missingReferences, work.missingMatterReferences],
+          ['Average Quality Score', percent(work.averageQualityScore)],
+          ['Average Timeliness Score', percent(work.averageTimelinessScore)],
         ]),
       },
       {
-        title: 'Dashboard Reconciliation', headers: ['Metric', 'Selected period', 'All time', 'Source'],
-        rows: comparison ? [
-          [labels.keyActionsChecked, comparison.selectedPeriod.keyActionsChecked, comparison.allTime.keyActionsChecked, labels.taskDate],
-          [labels.sectionsCompleted, comparison.selectedPeriod.sectionsCompleted, comparison.allTime.sectionsCompleted, 'Final Key Action'],
-          [labels.feesEarned, nullableMoney(comparison.selectedPeriod.feesEarned), nullableMoney(comparison.allTime.feesEarned), comparison.dashboardFeeBasis],
-          ['All-Time Key Action Records', comparison.allTimeContributionRecords, '', 'All Time'],
-          ['Key Action Records Outside Period', comparison.outsidePeriodContributionRecords, '', labels.taskDate],
-          ['Key Action Records Without Completion Date', comparison.undatedContributionRecords, '', 'Excluded from dated periods'],
-        ] : [],
-      },
-      {
-        title: `${labels.metrics} · ${view === 'earnings' ? labels.paymentDate : labels.taskDate}`,
+        title: `${labels.metrics} · ${labels.taskDate}`,
         headers: ['#', 'Action completed', 'Staff', 'Matter', 'Key Action', 'Collected Key Action Base', 'TPA', 'Timeliness Score', 'Quality Score', 'Formula', 'Fee Earned', 'Matter ID', 'Assignment role', 'Section', 'Key Action %', 'Matter contract value', 'Matter Paid invoices', 'Allocation status', 'Quality source', 'Review issues', 'Parties', 'Timeliness status', 'Key Action key'],
         rows: numbered(rows.map(row => [
           row.completedAt ? new Date(row.completedAt).toLocaleString('en-GB', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: comparison?.timeZone || 'Africa/Kigali' }) : 'Pending',

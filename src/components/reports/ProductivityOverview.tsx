@@ -1,5 +1,6 @@
 import type { MyProductivityEarningsResponse } from '../../services/firmReportsService';
 import { PRODUCTIVITY_LABELS as labels } from '../../constants/productivityLabels';
+import { getProductivityScope } from '../../utils/productivityReportScope';
 
 const money = (value: number | null | undefined) => value == null ? 'Pending' : `RWF ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const percent = (value: number | null | undefined) => value == null ? 'Pending' : `${value}%`;
@@ -8,26 +9,27 @@ export default function ProductivityOverview({ data }: { data: MyProductivityEar
   const summary = data.productivitySummary;
   const comparison = data.productivityReconciliation;
   const unavailable = 'Unavailable';
-  const actionRows = new Map((data.productivityRows || []).map(row => [row.keyActionKey ? `${row.caseId}:${row.keyActionKey}` : row.id.split(':').slice(0, 2).join(':'), row]));
-  const completedActions = summary?.keyActionsCompleted ?? (data.productivityRows ? actionRows.size : unavailable);
-  const feesEarned = comparison?.selectedPeriod && 'feesEarned' in comparison.selectedPeriod ? comparison.selectedPeriod.feesEarned : summary?.totalFeeEarned;
+  const scope = getProductivityScope(data);
+  const work = scope.completedSummary;
+  const earnings = scope.earningsSummary;
+  const completedActions = work.keyActionsCompleted;
   const metrics = [
-    { label: labels.feesEarned, value: feesEarned === undefined ? unavailable : money(feesEarned), basis: labels.paymentDate, primary: true },
-    { label: labels.collectedBase, value: summary?.totalTaskFeeCollected === undefined ? unavailable : money(summary.totalTaskFeeCollected), basis: labels.paymentDate },
+    { label: labels.feesEarned, value: money(earnings.totalFeeEarned), basis: labels.taskDate, primary: true },
+    { label: labels.collectedBase, value: money(earnings.totalTaskFeeCollected), basis: labels.taskDate },
     { label: labels.keyActionsChecked, value: comparison?.selectedPeriod.keyActionsChecked ?? unavailable, basis: labels.taskDate },
     { label: labels.mattersCompleted, value: summary?.completedTasks ?? unavailable, basis: labels.taskDate },
   ];
   const workMetrics = [
     [labels.keyActionsCompleted, completedActions],
     [labels.sectionsCompleted, comparison?.selectedPeriod.sectionsCompleted ?? unavailable],
-    [labels.keyActionRecords, summary?.contributionRecords ?? data.productivityRows?.length ?? unavailable],
-    [labels.zeroBase, summary?.zeroAllocationActions ?? (data.productivityRows ? [...actionRows.values()].filter(row => (row.taskFeeCollected ?? row.taskFee) === 0).length : unavailable)],
-    [labels.pendingQuality, summary?.pendingQualityScores ?? unavailable],
-    [labels.pendingTimeliness, summary?.pendingTimelinessScores ?? (data.productivityRows ? data.productivityRows.filter(row => row.timelinessScore == null).length : unavailable)],
-    [labels.pendingFees, data.productivityEarningsSummary?.pendingFeeRecords ?? summary?.pendingFeeRecords ?? unavailable],
-    [labels.averageQuality, percent(summary?.averageQualityScore)],
-    [labels.averageTimeliness, percent(summary?.averageTimelinessScore)],
-    [labels.missingReferences, summary?.missingMatterReferences ?? unavailable],
+    [labels.keyActionRecords, work.contributionRecords],
+    [labels.zeroBase, work.zeroAllocationActions],
+    [labels.pendingQuality, work.pendingQualityScores],
+    [labels.pendingTimeliness, work.pendingTimelinessScores],
+    [labels.pendingFees, earnings.pendingFeeRecords],
+    [labels.averageQuality, percent(work.averageQualityScore)],
+    [labels.averageTimeliness, percent(work.averageTimelinessScore)],
+    [labels.missingReferences, work.missingMatterReferences],
   ];
   return <section className="fr-productivity-summary" aria-label="Productivity summary">
     <div className="fr-section-heading">
@@ -44,8 +46,9 @@ export default function ProductivityOverview({ data }: { data: MyProductivityEar
     <dl className="fr-work-metrics" aria-label="Work and review summary">
       {workMetrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>
-    {comparison && <section className="fr-comparison" aria-label="Dashboard reconciliation">
-      <h3>Dashboard Summary</h3>
+    {comparison && <details className="fr-comparison" aria-label="Dashboard reconciliation">
+      <summary>Payment-date dashboard comparison</summary>
+      <p className="fr-period">Payment-based dashboard figures can include earlier work. They are separate from earnings for work completed in the selected period.</p>
       <div className="fr-table-scroll"><table>
         <thead><tr><th scope="col">Metric</th><th scope="col">Selected period</th><th scope="col">All time</th><th scope="col">Basis</th></tr></thead>
         <tbody>
@@ -61,10 +64,11 @@ export default function ProductivityOverview({ data }: { data: MyProductivityEar
         <span>Missing Completion Date <strong>{comparison.undatedContributionRecords}</strong></span>
         <span>{labels.pendingFees} <strong>{comparison.selectedPeriod.pendingFeeRecords}</strong></span>
       </div>
-    </section>}
+    </details>}
     <details className="fr-sources" aria-label="Calculation sources">
       <summary>Sources & calculation</summary>
       <dl>
+        <div><dt>Reporting period</dt><dd>Work completed within the selected dates, valued using current confirmed collections and recorded scores. Pending fees are excluded from known totals.</dd></div>
         <div><dt>Case Management</dt><dd>Key Actions, Assignment History, Case Number or Parties.</dd></div>
         <div><dt>{labels.collectedBase}</dt><dd>Contract Value × Key Action Percentage, capped by Paid invoices.</dd></div>
         <div><dt>{labels.qualityScore} & {labels.timelinessScore}</dt><dd>Case Management quality review; task scores where applicable. Timeliness: Case Workspace.</dd></div>

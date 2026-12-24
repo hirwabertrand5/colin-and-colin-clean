@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MyProductivityEarningsResponse } from '../services/firmReportsService';
 import { sortRows, type SortDir } from '../utils/tableSort';
+import { getProductivityScope } from '../utils/productivityReportScope';
 
 export const PRODUCTIVITY_PAGE_SIZE = 10;
 
@@ -12,7 +13,8 @@ export default function useProductivityReport(data: MyProductivityEarningsRespon
   const [productivityView, setProductivityView] = useState<'earnings' | 'completedWork'>('earnings');
   const [productivityIssue, setProductivityIssue] = useState('all');
   const [productivitySearch, setProductivitySearch] = useState('');
-  const productivityRows = (productivityView === 'earnings' ? data?.productivityEarningsRows : data?.productivityRows) || [];
+  const scope = useMemo(() => getProductivityScope(data), [data]);
+  const productivityRows = productivityView === 'earnings' ? scope.earningsRows : scope.completedRows;
   const sortedProductivityRows = useMemo(() => {
     const search = productivitySearch.toLowerCase().trim();
     const filtered = productivityRows.filter(row => {

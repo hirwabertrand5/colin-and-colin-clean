@@ -3,6 +3,7 @@ import type { MyProductivityEarningsResponse } from '../../services/firmReportsS
 import SortableHeader from '../ui/SortableHeader';
 import { SortDir } from '../../utils/tableSort';
 import { PRODUCTIVITY_LABELS as labels } from '../../constants/productivityLabels';
+import { getProductivityScope } from '../../utils/productivityReportScope';
 
 type Row = NonNullable<MyProductivityEarningsResponse['productivityRows']>[number];
 type Props = {
@@ -18,20 +19,21 @@ export default function ProductivityRecords(props: Props) {
   const { rows, filteredRows, total, data, view, setView, search, setSearch, issue, setIssue, sortKey, sortDir, onSort, startIndex } = props;
   const scored = filteredRows.filter(row => row.feeEarned != null);
   const totalFee = scored.length ? money(scored.reduce((sum, row) => sum + (row.feeEarned || 0), 0)) : filteredRows.length ? 'Pending' : money(0);
+  const work = getProductivityScope(data).completedSummary;
   const column = (label: string, key: string, align: 'left' | 'center' | 'right' = 'left') => <SortableHeader label={label} column={key} sortKey={sortKey} sortDir={sortDir} onSort={onSort} align={align === 'right' ? 'right' : 'left'} className={`px-4 py-3${align === 'center' ? ' text-center' : ''}`} />;
   const date = (value: string | null) => value ? new Date(value).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: data?.productivityReconciliation?.timeZone || 'Africa/Kigali' }) : '—';
   return <>
     <div className="fr-records-heading">
-      <div><h2>{labels.metrics}</h2><p>{view === 'earnings' ? labels.paymentDate : labels.taskDate}</p></div>
+      <div><h2>{labels.metrics}</h2><p>{labels.taskDate}</p></div>
       <div className="fr-view-switch" role="group" aria-label="Productivity detail view">
         <button aria-pressed={view === 'earnings'} onClick={() => setView('earnings')}>{labels.feesEarned}</button>
         <button aria-pressed={view === 'completedWork'} onClick={() => setView('completedWork')}>{labels.keyActionsCompleted}</button>
       </div>
     </div>
     {view === 'completedWork' && <div className="fr-valuation" aria-label="Completed-work valuation">
-      <span>{labels.staffEarnedFees}</span><strong>{data?.productivitySummary?.completedWorkFeeValue == null ? 'Pending' : money(data.productivitySummary.completedWorkFeeValue)}</strong>
-      <span>{labels.collectedBase}</span><strong>{money(data?.productivitySummary?.completedWorkCollectedBase ?? 0)}</strong>
-      <span>{labels.pendingFees}</span><strong>{data?.productivitySummary?.completedWorkPendingFeeRecords ?? 0}</strong><span>{labels.taskDate}</span>
+      <span>{labels.staffEarnedFees}</span><strong>{work.totalFeeEarned == null ? 'Pending' : money(work.totalFeeEarned)}</strong>
+      <span>{labels.collectedBase}</span><strong>{money(work.totalTaskFeeCollected)}</strong>
+      <span>{labels.pendingFees}</span><strong>{work.pendingFeeRecords}</strong><span>{labels.taskDate}</span>
     </div>}
     <div className="fr-records-tools">
       <input aria-label="Search productivity records" placeholder="Search matters, actions or staff" value={search} onChange={event => setSearch(event.target.value)} />
@@ -43,7 +45,7 @@ export default function ProductivityRecords(props: Props) {
     </div>
     {!data || !rows.length ? <div className="px-5 py-8 text-gray-500">{!data ? 'No data.' : 'No matching records.'}</div> : <div className="fr-table-scroll">
       <table className="fr-record-table">
-        <thead><tr><th scope="col">#</th>{column('Date / Time', 'datetime')}{column('Staff', 'staff')}{column('Matter', 'matter')}{column('Key Action', 'task')}{column('Collected Key Action Base', 'taskFeeCollected', 'right')}{column('TPA', 'tpa', 'center')}{column('Timeliness Score', 'timeliness', 'center')}{column('Quality Score', 'quality', 'center')}<th scope="col">Formula</th>{column('Fee Earned', 'feeEarned', 'right')}<th scope="col">Allocation / Review Status</th></tr></thead>
+        <thead><tr><th scope="col">#</th>{column('Action completed', 'datetime')}{column('Staff', 'staff')}{column('Matter', 'matter')}{column('Key Action', 'task')}{column('Collected Key Action Base', 'taskFeeCollected', 'right')}{column('TPA', 'tpa', 'center')}{column('Timeliness Score', 'timeliness', 'center')}{column('Quality Score', 'quality', 'center')}<th scope="col">Formula</th>{column('Fee Earned', 'feeEarned', 'right')}<th scope="col">Allocation / Review Status</th></tr></thead>
         <tbody>{rows.map((row, index) => <tr key={row.id}>
           <td className="fr-secondary">{startIndex + index + 1}</td>
           <td>{date(row.completedAt)}</td>
