@@ -310,7 +310,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
 
       <AssignedMembersCard state={state} />
 
-      {state.qualityScoringMode !== 'per-action' && <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft} onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} />}
+      {state.qualityScoringMode === 'per-action' ? <ActionQualityPanel state={state} onSave={saveActionQuality} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} /> : <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft} onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} />}
 
       {returnStepKey && (
         <form onSubmit={doReturn} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
@@ -334,7 +334,6 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
           onApprove={doApprove}
           onReturn={(step) => { setReturnStepKey(step.stepKey); setReturnReason(''); }}
           focusStepKey={focusStepKey}
-          onSaveQuality={saveActionQuality}
         />
 
     </div>
@@ -549,7 +548,6 @@ function KeyActionsList(props: {
   onRequestApproval: (step: CaseManagementStep) => void;
   onApprove: (step: CaseManagementStep) => void;
   onReturn: (step: CaseManagementStep) => void;
-  onSaveQuality: (key: string, score: number) => Promise<void>;
   focusStepKey?: string;
 }) {
   const {
@@ -563,7 +561,6 @@ function KeyActionsList(props: {
     onRequestApproval,
     onApprove,
     onReturn,
-    onSaveQuality,
     focusStepKey,
   } = props;
   const missingPercentages = state.earnedFees.missingKeyActionPercentages || [];
@@ -793,7 +790,6 @@ function KeyActionsList(props: {
 
               </div>
 
-              {state.qualityScoringMode === 'per-action' && <div className="border-t border-gray-100 px-5 py-2 dark:border-gray-700"><ActionQualityInput step={step} editable={state.canEnterQualityScore} saving={busy === 'quality' || pendingKeys.length > 0} onSave={onSaveQuality} /></div>}
               <div className="grid grid-cols-1 gap-3 px-5 py-3 text-xs text-gray-600 dark:text-gray-400 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <span className="font-medium text-gray-500 dark:text-gray-400">Started:</span>{' '}
