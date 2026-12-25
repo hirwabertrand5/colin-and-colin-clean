@@ -10,7 +10,7 @@ export default function ProductivityReportContent({ data, report }: {
   report: ReturnType<typeof useProductivityReport>;
 }) {
   return <div className="space-y-6">
-    {data && <ProductivityOverview data={data} />}
+    {data && <ProductivityOverview data={data} view={report.productivityView} />}
     <section className="fr-records" aria-label="Productivity records">
       <ProductivityRecords data={data} rows={report.pagedProductivityRows} filteredRows={report.sortedProductivityRows}
         total={report.productivityRows.length} startIndex={(report.safeProductivityPage - 1) * PRODUCTIVITY_PAGE_SIZE}

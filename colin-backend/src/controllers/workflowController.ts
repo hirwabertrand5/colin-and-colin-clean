@@ -689,6 +689,10 @@ const completeStepInternal = async (
   const previouslyApproved = Boolean(step.approvedAt || (step.status === 'Completed' && step.completionBasis !== 'review'));
 
   const finalApproval = Boolean(options?.finalApproval);
+  if (finalApproval) {
+    const { actionQuality, perActionQuality } = await import('../utils/actionQuality');
+    if (perActionQuality(c) && actionQuality(c, stepKey) === null) throw Object.assign(new Error('Record this Key Action\'s quality score before final approval.'), { statusCode: 400 });
+  }
   // The active template determines the stage sequence. Persisted `stageOrder`
   // can be stale after a template reorder, so it is only a legacy fallback.
   const orderingTemplate =
@@ -1366,8 +1370,10 @@ export { completeStepInternal as completeStepForCase };
 /** Complete reviewed work as soon as a valid matter quality score is present. */
 export const completeReviewedStepsForCase = async (actor: { actorName: string; actorUserId?: string | undefined }, c: any, inst: any, template?: any, auditEntries?: Array<Parameters<typeof writeAudit>[0]>) => {
   const score = c.caseManagement?.qualityScore;
-  if (!inst || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) return 0;
-  const ready = inst.steps.filter((step: any) => step.status === 'Awaiting Approval' && step.reviewedAt);
+  if (!inst) return 0;
+  const { actionQuality, perActionQuality } = await import('../utils/actionQuality');
+  if (!perActionQuality(c) && (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100)) return 0;
+  const ready = inst.steps.filter((step: any) => step.status === 'Awaiting Approval' && step.reviewedAt && (!perActionQuality(c) || actionQuality(c, step.stepKey) !== null));
   if (!ready.length) return 0;
   const now = new Date();
   for (const step of ready) {

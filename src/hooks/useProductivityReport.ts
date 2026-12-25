@@ -10,11 +10,11 @@ export default function useProductivityReport(data: MyProductivityEarningsRespon
   const [productivitySortKey, setProductivitySortKey] = useState('');
   const [productivitySortDir, setProductivitySortDir] = useState<SortDir>('asc');
   const [productivityPage, setProductivityPage] = useState(1);
-  const [productivityView, setProductivityView] = useState<'earnings' | 'completedWork'>('earnings');
+  const [productivityView, setProductivityView] = useState<'earnings' | 'completedWork' | 'payments'>('earnings');
   const [productivityIssue, setProductivityIssue] = useState('all');
   const [productivitySearch, setProductivitySearch] = useState('');
   const scope = useMemo(() => getProductivityScope(data), [data]);
-  const productivityRows = productivityView === 'earnings' ? scope.earningsRows : scope.completedRows;
+  const productivityRows = productivityView === 'payments' ? scope.paymentRows : productivityView === 'earnings' ? scope.earningsRows : scope.completedRows;
   const sortedProductivityRows = useMemo(() => {
     const search = productivitySearch.toLowerCase().trim();
     const filtered = productivityRows.filter(row => {
@@ -28,7 +28,7 @@ export default function useProductivityReport(data: MyProductivityEarningsRespon
     });
     return sortRows(filtered, productivitySortKey, productivitySortDir, row => {
       switch (productivitySortKey) {
-        case 'datetime': return row.completedAt || '';
+        case 'datetime': return productivityView === 'payments' ? row.paymentDates?.[0] || '' : row.completedAt || '';
         case 'staff': return row.staff || '';
         case 'matter': return row.matter || '';
         case 'task': return row.task || '';
@@ -40,7 +40,7 @@ export default function useProductivityReport(data: MyProductivityEarningsRespon
         default: return row.completedAt || '';
       }
     });
-  }, [productivityRows, productivitySearch, productivityIssue, productivitySortKey, productivitySortDir]);
+  }, [productivityRows, productivityView, productivitySearch, productivityIssue, productivitySortKey, productivitySortDir]);
 
   useEffect(() => { setProductivityPage(1); }, [data, productivityView, productivityIssue, productivitySearch]);
 

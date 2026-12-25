@@ -62,7 +62,7 @@ export function buildStaffPerformance({ users, keyActions, independentTasks, ope
     if (item.feeEarned == null) row.pendingFees++;
     else row.fees = round((row.fees || 0) + Math.max(0, Number(item.feeEarned) || 0));
     const group = samples.get(row.id) || new Map();
-    group.set(`${item.caseId}:${item.assignmentRole}`, { quality: score(item.qualityScore), timeliness: score(item.timelinessScore) });
+    group.set(`${item.caseId}:${item.assignmentRole}${item.qualitySource === 'Key Action quality review' ? ':' + item.keyActionKey : ''}`, { quality: score(item.qualityScore), timeliness: score(item.timelinessScore) });
     samples.set(row.id, group);
     row.work.push({ id: item.id, type: 'Key action', title: item.task, reference: item.matter || 'Matter',
       completedAt: item.completedAt, caseId: item.caseId, taskId: null,

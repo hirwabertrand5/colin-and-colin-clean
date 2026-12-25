@@ -78,6 +78,7 @@ export type FirmReportResponse = {
     progressValue?: number;
     staffId?: string;
     completedAt: string | null;
+    paymentDates?: string[];
     staff: string;
     role: string;
     matter: string;

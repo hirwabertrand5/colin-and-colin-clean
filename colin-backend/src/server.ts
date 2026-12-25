@@ -4,6 +4,7 @@ import { startReminderScheduler } from './jobs/reminderScheduler';
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 import app from './app';
+import { enrollQualityScoring } from './services/qualityScoringMigration';
 import connectDB from './config/db.js';
 import { seedAllWorkflowTemplates } from './seed';
 import { reconcileTerminalProspects } from './controllers/prospectController';
@@ -22,6 +23,7 @@ import { backfillFirmActivity } from './services/firmActivityService';
 const PORT = process.env.PORT || 5000;
 
 connectDB().then(async () => {
+  await enrollQualityScoring();
   await Promise.all([FirmStaffActivity.init(), FirmReportState.init()]);
   await backfillFirmActivity(AuditLog);
   await enforceAuditRetention(AuditLog, true);

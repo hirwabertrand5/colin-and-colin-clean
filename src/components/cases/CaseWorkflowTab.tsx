@@ -668,7 +668,7 @@ export default function CaseWorkflowTab({ caseId, canCompleteSteps, canToggleAct
                         {member.timelinessScore != null ? `${member.timelinessScore}%` : '_'}
                       </td>
                       <td className="px-3 py-2 text-right text-gray-600 dark:text-gray-300">
-                        {member.qualityScore != null ? `${member.qualityScore}%` : '_'}
+                        {member.qualityScore != null ? `${member.qualityScore}%` : '_'}{(member.pendingQualityActions || 0) > 0 && <div className="text-xs text-amber-700">{member.pendingQualityActions} action(s) awaiting quality review</div>}
                       </td>
                       <td className="px-3 py-2 text-right text-gray-600 dark:text-gray-300">
                         {formatMoney(member.taskFeeCollected, earned.currency)}

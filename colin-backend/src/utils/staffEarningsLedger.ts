@@ -1,4 +1,5 @@
 import { resolveTpaAttribution } from './tpaAttribution';
+import { perActionQuality } from './actionQuality';
 import { computeEarnedFee } from './workflowPercentages';
 import { computeCaseEarnedFees, normalizeEffectiveWorkflowSteps, resolveStepWorkTimeWithSource } from './caseEarnedFees';
 import { allocateCollectedValueAcrossKeyActions, calculateCollectedKeyActionEarnings } from './keyActionEarnings';
@@ -462,10 +463,10 @@ export const buildStaffEarningsRows = (input: BuildStaffEarningsInput): StaffEar
         // eligible base — so rows always re-add to the dashboard total.
         const tpaPercent = member.actionTpaRates?.[action.key] ?? (Number(member.tpaPercent) || 0);
         const timelinessScore = member.timelinessScore ?? null;
-        const qualityScore = member.qualityScore ?? null;
+        const qualityScore = perActionQuality(matter) ? member.actionQualityScores[action.key] ?? null : member.qualityScore ?? null;
         const share = Number(member.taskFeeCollected) > 0 ? eligibleCollectedBase / Number(member.taskFeeCollected) : 0;
         const memberEarned = member.earnedFee ?? null;
-        const earnedFee = memberEarned == null ? null : computeEarnedFee(eligibleCollectedBase, tpaPercent, timelinessScore, qualityScore);
+        const earnedFee = perActionQuality(matter) ? member.actionEarnedFees[action.key] ?? null : memberEarned == null ? null : computeEarnedFee(eligibleCollectedBase, tpaPercent, timelinessScore, qualityScore);
 
         rows.push(
           { rateActivityAt: resolveTpaAttribution(matter, instanceStep, member.role as any, action.completedAt).at?.toISOString() || null, ...buildRow({

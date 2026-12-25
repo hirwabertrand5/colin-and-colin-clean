@@ -166,6 +166,9 @@ export interface ICase extends Document {
   };
 
   caseManagement?: {
+    qualityScoringMode?: 'legacy' | 'per-action';
+    legacyQualityReview?: any;
+    keyActionQualityScores?: Array<{ stepKey: string; score: number; scoredBy: string; scoredByUserId?: mongoose.Types.ObjectId; scoredAt: Date; history?: any[] }>;
     qualityScore?: number;
     qualityScoredBy?: string;
     qualityScoredAt?: Date;
@@ -413,6 +416,9 @@ const CaseSchema = new Schema<ICase>(
     caseManagement: {
       type: {
         qualityScore: { type: Number, min: 0, max: 100 },
+        qualityScoringMode: { type: String, enum: ['legacy', 'per-action'] },
+        legacyQualityReview: Schema.Types.Mixed,
+        keyActionQualityScores: { type: [{ _id: false, stepKey: { type: String, required: true }, score: { type: Number, min: 0, max: 100, required: true }, scoredBy: String, scoredByUserId: Schema.Types.ObjectId, scoredAt: Date, history: [Schema.Types.Mixed] }], default: [] },
         qualityScoredBy: { type: String, trim: true },
         qualityScoredAt: { type: Date },
       },
@@ -449,6 +455,12 @@ CaseSchema.index({ createdAt: -1 });
 CaseSchema.index({ retainerId: 1, status: 1 });
 CaseSchema.index({ intakeProspectId: 1, status: 1 });
 
+CaseSchema.pre('validate', function () {
+  if (this.isNew && !this.caseManagement?.qualityScoringMode) {
+    const status = String(this.status || '').toLowerCase();
+    this.set('caseManagement.qualityScoringMode', ['closed', 'completed'].includes(status) ? 'legacy' : 'per-action');
+  }
+});
 CaseSchema.post('save', async function (matter) {
   await (await import('../services/earningSnapshotService')).snapshotCaseEarnings(matter._id, matter.$session());
 });

@@ -47,19 +47,21 @@ export function getProductivityScope(data: MyProductivityEarningsResponse | null
   // Preserve the earnings view's funded-work purpose, using current confirmed
   // collections for selected-period work rather than unrelated payment-period rows.
   const earningsRows = completedRows.filter(row => (row.collectedAmount ?? row.taskFeeCollected ?? row.taskFee ?? 0) > 0);
-  return { completedRows, earningsRows,
+  const paymentRows = (data?.productivityEarningsRows || []).filter(row => !row.paymentDates?.length || row.paymentDates.some(date => includes(date)))
+    .map(row => ({ ...row, ...(row.paymentDates ? { paymentDates: row.paymentDates.filter(date => includes(date)) } : {}) }));
+  return { completedRows, earningsRows, paymentRows, paymentSummary: summarizeProductivityScope(paymentRows),
     completedSummary: summarizeProductivityScope(completedRows), earningsSummary: summarizeProductivityScope(earningsRows) };
 }
 
 /** Recheck legacy or stale export inputs while preserving search and sort order. */
-export function scopedProductivityExportRows(data: MyProductivityEarningsResponse, rows: ProductivityRow[], view: 'earnings' | 'completedWork') {
+export function scopedProductivityExportRows(data: MyProductivityEarningsResponse, rows: ProductivityRow[], view: 'earnings' | 'completedWork' | 'payments') {
   const scope = getProductivityScope(data);
-  const allowed = new Map((view === 'earnings' ? scope.earningsRows : scope.completedRows).map(row => [row.id, row]));
+  const allowed = new Map((view === 'payments' ? scope.paymentRows : view === 'earnings' ? scope.earningsRows : scope.completedRows).map(row => [row.id, row]));
   const includes = productivityDateScope(data);
   const seen = new Set<string>();
   return rows.flatMap(row => {
     const canonical = allowed.get(row.id);
-    if (!canonical || seen.has(row.id) || !includes(canonical.completedAt)) return [];
+    if (!canonical || seen.has(row.id) || (view !== 'payments' && !includes(canonical.completedAt))) return [];
     seen.add(row.id);
     return [canonical];
   });

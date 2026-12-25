@@ -7,7 +7,7 @@ type Row = NonNullable<MyProductivityEarningsResponse['productivityRows']>[numbe
 export type ProductivityExportOptions = {
   data: MyProductivityEarningsResponse;
   rows: Row[];
-  view: 'earnings' | 'completedWork';
+  view: 'earnings' | 'completedWork' | 'payments';
   periodLabel: string;
   issue: string;
   search: string;
@@ -24,22 +24,22 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
   const { data, view, periodLabel, issue, search, sortKey, sortDir } = options;
   const rows = scopedProductivityExportRows(data, options.rows, view);
   const scope = getProductivityScope(data);
-  const work = scope.completedSummary;
-  const earnings = scope.earningsSummary;
+  const work = view === 'payments' ? scope.paymentSummary : scope.completedSummary;
+  const earnings = view === 'payments' ? scope.paymentSummary : scope.earningsSummary;
   const summary = data.productivitySummary;
   const comparison = data.productivityReconciliation;
   const scored = rows.filter(row => row.feeEarned != null);
   const filteredTotal = scored.length ? money(scored.reduce((sum, row) => sum + (row.feeEarned ?? 0), 0)) : rows.length ? 'Pending' : money(0);
   return {
-    title: 'Productivity Report',
+    title: view === 'payments' ? 'Payment-based Fee Report' : 'Productivity Report',
     sections: [
       {
         title: 'Selected Filters', headers: ['#', 'Filter', 'Value'],
         rows: numbered([
           ['Selected Staff Member', data.selectedMember?.name || 'All team members'],
           ['Selected Period', data.range.from === '0001-01-01' ? 'All time' : `${periodLabel} (${data.range.from} to ${data.range.to})`],
-          ['Work and earnings date basis', 'Key Action completion date; selected dates are inclusive in the firm timezone'],
-          ['Detail view', view === 'earnings' ? `${labels.feesEarned} · ${labels.taskDate}` : `${labels.keyActionsCompleted} · ${labels.taskDate}`],
+          ['Work and earnings date basis', view === 'payments' ? 'Client payment dates; earlier completed work may appear when paid in this period' : 'Key Action completion date; selected dates are inclusive in the firm timezone'],
+          ['Detail view', view === 'payments' ? 'Fees funded by payments in selected dates' : view === 'earnings' ? `${labels.feesEarned} · ${labels.taskDate}` : `${labels.keyActionsCompleted} · ${labels.taskDate}`],
           ['Details included', view === 'earnings' ? 'Funded work completed within the selected dates' : 'All work completed within the selected dates'],
           ['Detail collected base source', comparison?.collectionBasis || 'Current confirmed Paid collections linked to each matter, with recorded scores and TPA'],
           ['Timezone', comparison?.timeZone || 'Africa/Kigali'],
@@ -51,13 +51,13 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
         ]),
       },
       {
-        title: 'Productivity Summary', headers: ['#', 'Metric', 'Value'],
+        title: view === 'payments' ? 'Payment-based Fee Summary' : 'Productivity Summary', headers: ['#', 'Metric', 'Value'],
         rows: numbered([
           [labels.keyActionsCompleted, work.keyActionsCompleted],
           [labels.keyActionRecords, work.contributionRecords],
-          [labels.mattersCompleted, summary?.completedTasks ?? 0],
+          [view === 'payments' ? 'Funded matters' : labels.mattersCompleted, view === 'payments' ? new Set(rows.map(row => row.caseId)).size : summary?.completedTasks ?? 0],
           ['Collected base for selected-period completed work', money(earnings.totalTaskFeeCollected)],
-          [`${labels.feesEarned} · ${labels.taskDate}`, nullableMoney(earnings.totalFeeEarned)],
+          [view === 'payments' ? 'Fees funded by payments' : 'Fees for completed work', nullableMoney(earnings.totalFeeEarned)],
           ['Pending Quality Scores', work.pendingQualityScores],
           ['Pending Timeliness Scores', work.pendingTimelinessScores],
           ['Funded earning records pending', earnings.pendingFeeRecords],
@@ -69,15 +69,15 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
       },
       {
         title: `${labels.metrics} · ${labels.taskDate}`,
-        headers: ['#', 'Action completed', 'Staff', 'Matter', 'Key Action', 'Collected Key Action Base', 'TPA', 'Timeliness Score', 'Quality Score', 'Formula', 'Fee Earned', 'Matter ID', 'Assignment role', 'Section', 'Key Action %', 'Matter contract value', 'Matter Paid invoices', 'Allocation status', 'Quality source', 'Review issues', 'Parties', 'Timeliness status', 'Key Action key'],
+        headers: ['#', view === 'payments' ? 'Client payment dates' : 'Action completed', 'Staff', 'Matter', 'Key Action', 'Collected Key Action Base', 'TPA', 'Timeliness Score', 'Quality Score', 'Formula', 'Fee Earned', 'Matter ID', 'Assignment role', 'Section', 'Key Action %', 'Matter contract value', 'Matter Paid invoices', 'Allocation status', 'Quality source', 'Review issues', 'Parties', 'Timeliness status', 'Key Action key', ...(view === 'payments' ? ['Work completed'] : [])],
         rows: numbered(rows.map(row => [
-          row.completedAt ? new Date(row.completedAt).toLocaleString('en-GB', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: comparison?.timeZone || 'Africa/Kigali' }) : 'Pending',
+          view === 'payments' ? (row.paymentDates?.map(value => new Date(value).toLocaleDateString('en-GB', { timeZone: comparison?.timeZone || 'Africa/Kigali' })).join('; ') || 'Payment date not recorded') : row.completedAt ? new Date(row.completedAt).toLocaleString('en-GB', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: comparison?.timeZone || 'Africa/Kigali' }) : 'Pending',
           row.staff, row.matter, row.task, row.taskFeeCollected ?? row.taskFee ?? 0,
           percent(row.tpaPercent), percent(row.timelinessScore), percent(row.qualityScore), row.formula,
           row.feeEarned == null ? 'Pending' : row.feeEarned,
           row.caseId || '', row.assignmentRole || '', row.workflowStage || '', row.keyActionPercent ?? '',
           row.contractValue ?? '', row.collectedAmount ?? '', row.allocationStatus || '', row.qualitySource || '',
-          row.issues?.join('; ') || '', row.matterParties || '', row.timelinessStatus || '', row.keyActionKey || '',
+          row.issues?.join('; ') || '', row.matterParties || '', row.timelinessStatus || '', row.keyActionKey || '', ...(view === 'payments' ? [row.completedAt ? new Date(row.completedAt).toLocaleDateString('en-GB', { timeZone: comparison?.timeZone || 'Africa/Kigali' }) : 'Pending'] : []),
         ])),
         currencyColumns: [6, 11, 16, 17], currencyDecimals: 2,
         percentColumns: [7, 8, 9], centerColumns: [2, 6, 7, 8, 9, 11],
@@ -89,7 +89,7 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
 export async function exportProductivityReport(kind: 'excel' | 'pdf', options: ProductivityExportOptions) {
   const sheet = buildProductivityExport(options);
   const member = options.data.selectedMember?.name || 'all-team-members';
-  const filename = `productivity-report_${options.data.range.from}_to_${options.data.range.to}_${member.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+  const filename = `${options.view === 'payments' ? 'payment-fee-report' : 'productivity-report'}_${options.data.range.from}_to_${options.data.range.to}_${member.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
   if (kind === 'excel') return downloadWorkbook(filename, [sheet]);
 
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);

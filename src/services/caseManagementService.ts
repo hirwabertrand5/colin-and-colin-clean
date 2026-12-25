@@ -16,6 +16,8 @@ export type CaseManagementMember = {
 };
 
 export type CaseManagementStep = {
+  qualityScore?: number | null;
+  qualityScoredBy?: string | null;
   stepKey: string;
   title: string;
   stageKey: string;
@@ -44,6 +46,8 @@ export type CaseManagementStep = {
 };
 
 export type CaseManagementState = {
+  qualityScoringMode?: 'legacy' | 'per-action';
+  qualityScoredActions?: number;
   caseId: string;
   caseNo: string;
   parties: string;
@@ -109,11 +113,11 @@ export const approveKeyAction = async (caseId: string, stepKey: string): Promise
   return parse(res);
 };
 
-export const saveCaseQualityScore = async (caseId: string, qualityScore: number): Promise<CaseManagementState> => {
+export const saveCaseQualityScore = async (caseId: string, qualityScore: number, stepKey?: string): Promise<CaseManagementState> => {
   const res = await fetch(`${API_URL}/case-management/cases/${caseId}/quality-score`, {
     method: 'PUT',
     headers: jsonHeaders(),
-    body: JSON.stringify({ qualityScore }),
+    body: JSON.stringify({ qualityScore, stepKey }),
   });
   return parse(res);
 };

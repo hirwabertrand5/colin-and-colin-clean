@@ -5,19 +5,21 @@ import { getProductivityScope } from '../../utils/productivityReportScope';
 const money = (value: number | null | undefined) => value == null ? 'Pending' : `RWF ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const percent = (value: number | null | undefined) => value == null ? 'Pending' : `${value}%`;
 
-export default function ProductivityOverview({ data }: { data: MyProductivityEarningsResponse }) {
+export default function ProductivityOverview({ data, view = 'earnings' }: { data: MyProductivityEarningsResponse; view?: 'earnings' | 'completedWork' | 'payments' }) {
   const summary = data.productivitySummary;
   const comparison = data.productivityReconciliation;
   const unavailable = 'Unavailable';
   const scope = getProductivityScope(data);
   const work = scope.completedSummary;
-  const earnings = scope.earningsSummary;
+  const earnings = view === 'payments' ? scope.paymentSummary : scope.earningsSummary;
   const completedActions = work.keyActionsCompleted;
   const metrics = [
-    { label: labels.feesEarned, value: money(earnings.totalFeeEarned), basis: labels.taskDate, primary: true },
-    { label: labels.collectedBase, value: money(earnings.totalTaskFeeCollected), basis: labels.taskDate },
-    { label: labels.keyActionsChecked, value: comparison?.selectedPeriod.keyActionsChecked ?? unavailable, basis: labels.taskDate },
-    { label: labels.mattersCompleted, value: summary?.completedTasks ?? unavailable, basis: labels.taskDate },
+    { label: view === 'payments' ? 'Fees funded by payments' : 'Fees for completed work', value: money(earnings.totalFeeEarned), basis: view === 'payments' ? 'Client payments received in selected dates' : labels.taskDate, primary: true },
+    { label: view === 'payments' ? 'Collected base funded by payments' : labels.collectedBase, value: money(earnings.totalTaskFeeCollected), basis: view === 'payments' ? labels.paymentDate : labels.taskDate },
+    ...(view === 'payments' ? [] : [
+      { label: labels.keyActionsChecked, value: comparison?.selectedPeriod.keyActionsChecked ?? unavailable, basis: labels.taskDate },
+      { label: labels.mattersCompleted, value: summary?.completedTasks ?? unavailable, basis: labels.taskDate },
+    ]),
   ];
   const workMetrics = [
     [labels.keyActionsCompleted, completedActions],
@@ -43,9 +45,9 @@ export default function ProductivityOverview({ data }: { data: MyProductivityEar
         <span className="fr-metric-basis">{metric.basis}</span>
       </div>)}
     </div>
-    <dl className="fr-work-metrics" aria-label="Work and review summary">
+    {view !== 'payments' && <dl className="fr-work-metrics" aria-label="Work and review summary">
       {workMetrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-    </dl>
+    </dl>}
     {comparison && <details className="fr-comparison" aria-label="Dashboard reconciliation">
       <summary>Payment-date dashboard comparison</summary>
       <p className="fr-period">Payment-based dashboard figures can include earlier work. They are separate from earnings for work completed in the selected period.</p>

@@ -84,7 +84,7 @@ export const isAllowedQualityScoreRole = (role?: string | null) =>
  * matter on would defeat the purpose of the score.
  */
 export const canEnterQualityScore = (foundCase: any, user: CaseUser, myRole?: 'admin' | 'initiator' | 'reviewer' | 'approver' | 'none') => {
-  const slot = myRole ?? resolveAssignedSlot(foundCase, user || {});
+  const slot = resolveAssignedSlot(foundCase, user || {});
   if (slot === 'initiator') return false;
-  return slot === 'reviewer' || slot === 'approver' || isAllowedQualityScoreRole(user?.role);
+  return slot === 'reviewer' || slot === 'approver';
 };

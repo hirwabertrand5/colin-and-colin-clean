@@ -24,6 +24,8 @@ import { completeStepForCase, completeReviewedStepsForCase, reconcileInstanceTem
 import { identityMatches } from '../utils/caseAssignments';
 import { returnCaseWorkForCorrections } from '../services/caseWorkCorrectionService';
 import { classifyWorkflowWork } from '../utils/workflowWorkTime';
+import { actionQuality, caseQuality, perActionQuality } from '../utils/actionQuality';
+import { resolveAssignedSlot } from '../utils/caseAssignmentPermissions';
 
 const isAdmin = (role?: string) =>
   role === 'managing_director' ||
@@ -103,7 +105,7 @@ const isCaseInitiator = (caseDoc: any, req: AuthRequest) => {
  */
 const canEnterQualityScoreFor = (caseDoc: any, req: AuthRequest, myRole?: string) => {
   if (isCaseInitiator(caseDoc, req)) return false;
-  return canEnterQualityScore(caseDoc, req.user, myRole as any);
+  return ['reviewer', 'approver'].includes(resolveAssignedSlot(caseDoc, req.user || {}));
 };
 
 const findAssignedUserIds = (names: string[], users: any[]) => {
@@ -150,6 +152,8 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
     });
 
   const steps = effectiveSteps.map((step: any) => ({
+    qualityScore: perActionQuality(caseDoc) ? actionQuality(caseDoc, step.stepKey) : getMatterQualityScore(caseDoc).qualityScore,
+    qualityScoredBy: (caseDoc.caseManagement?.keyActionQualityScores || []).find((row: any) => row.stepKey === step.stepKey)?.scoredBy || null,
     stepKey: String(step?.stepKey || ''),
     title: String(step?.title || step?.stepKey || 'Key Action'),
     stageKey: String(step?.stageKey || ''),
@@ -194,7 +198,9 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
     members,
     myRole,
     canEnterQualityScore,
-    qualityScore,
+    qualityScoringMode: perActionQuality(caseDoc) ? 'per-action' : 'legacy',
+    qualityScoredActions: (caseDoc.caseManagement?.keyActionQualityScores || []).filter((row: any) => effectiveSteps.some((step: any) => step.stepKey === row.stepKey)).length,
+    qualityScore: perActionQuality(caseDoc) ? caseQuality(caseDoc, effectiveSteps.map((step: any) => step.stepKey)) : qualityScore,
     qualityScoredBy,
     qualityScoredAt,
     steps,
@@ -464,7 +470,7 @@ export const returnForCorrections = async (req: AuthRequest, res: Response) => {
 
 export const setQualityScore = async (req: AuthRequest, res: Response) => {
   try {
-    const { qualityScore } = req.body || {};
+    const { qualityScore, stepKey } = req.body || {};
     const ctx = await loadCaseManagementContext(req);
     if (!ctx.caseDoc) return res.status(404).json({ message: 'Case not found.' });
 
@@ -483,6 +489,32 @@ export const setQualityScore = async (req: AuthRequest, res: Response) => {
     }
 
     const now = new Date();
+    if (perActionQuality(ctx.caseDoc)) {
+      const step: any = ctx.inst?.steps.find((row: any) => row.stepKey === stepKey);
+      if (!step || ctx.inst?.deletedStepKeys?.includes(stepKey)) return res.status(400).json({ message: 'Select an existing Key Action to score.' });
+      if (!['Done', 'Awaiting Review', 'Awaiting Approval', 'Completed'].includes(step.status)) return res.status(400).json({ message: 'Finish or submit this Key Action before scoring its quality.' });
+      const scores = ctx.caseDoc.caseManagement?.keyActionQualityScores || [];
+      const existing = scores.find((row: any) => row.stepKey === stepKey);
+      const next = { stepKey, score: Math.round(score * 10) / 10, scoredBy: req.user!.name,
+        scoredByUserId: new mongoose.Types.ObjectId(req.user!.id), scoredAt: now,
+        history: [...(existing?.history || []), ...(existing ? [{ score: existing.score, scoredBy: existing.scoredBy, scoredAt: existing.scoredAt }] : [])] };
+      ctx.caseDoc.set('caseManagement.keyActionQualityScores', [...scores.filter((row: any) => row.stepKey !== stepKey), next]);
+      ctx.caseDoc.set('caseManagement.qualityScore', caseQuality(ctx.caseDoc, ctx.inst!.steps.filter((row: any) => !ctx.inst!.deletedStepKeys?.includes(row.stepKey)).map((row: any) => row.stepKey)));
+      ctx.caseDoc.set('caseManagement.qualityScoredBy', req.user!.name);
+      ctx.caseDoc.set('caseManagement.qualityScoredAt', now);
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          ctx.caseDoc.$session(session); ctx.inst!.$session(session);
+          const audits: Array<Parameters<typeof writeAudit>[0]> = [];
+          if (!await completeReviewedStepsForCase(actorFromReq(req), ctx.caseDoc, ctx.inst, ctx.template, audits)) await ctx.caseDoc.save();
+          audits.push({ caseId: String(ctx.caseDoc._id), actorName: req.user!.name, actorUserId: req.user!.id,
+            action: 'CASE_MANAGEMENT_QUALITY_SCORED', message: `Quality scored for ${step.title}`, detail: JSON.stringify({ stepKey, score: next.score, previousScore: existing?.score ?? null }) });
+          for (const audit of audits) await writeAudit(audit, session);
+        });
+      } finally { ctx.caseDoc.$session(null); ctx.inst!.$session(null); await session.endSession(); }
+      return res.json(await buildCaseManagementState({ ...ctx, req }));
+    }
     ctx.caseDoc.caseManagement = {
       ...(ctx.caseDoc.caseManagement || {}),
       qualityScore: Math.round(score),

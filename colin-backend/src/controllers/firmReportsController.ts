@@ -23,6 +23,7 @@ import {
 } from '../utils/keyActionEarnings';
 import { computeCaseEarnedFees, normalizeEffectiveWorkflowSteps } from '../utils/caseEarnedFees';
 import { buildProductivityReconciliation } from '../utils/productivityReport';
+import { perActionQuality } from '../utils/actionQuality';
 import { matterReference as displayMatterReference } from '../utils/matterReference';
 import {
   getCollectedValueFromProgress,
@@ -291,7 +292,7 @@ export const buildCollectedKeyActionRows = ({
       // completion. This is the report-side counterpart to the Case Workspace
       // handover timeline.
       const ownedActions = actionMeta.filter((item: any) => (member.keyActionKeys || []).includes(item.action.key));
-      const actionFees = ownedActions.map((item: any) => memberEarned == null ? null : computeEarnedFee(
+      const actionFees = ownedActions.map((item: any) => perActionQuality(matter) ? member.actionEarnedFees[item.action.key] ?? null : memberEarned == null ? null : computeEarnedFee(
         item.value, member.actionTpaRates?.[item.action.key] ?? tpaPercent, timelinessScore, qualityScore));
       // Allocate rounding cents across the complete history before filtering.
       // Every period remains additive and All Time matches the shared engine.
@@ -307,6 +308,7 @@ export const buildCollectedKeyActionRows = ({
         }
       }
       for (const [actionIndex, item] of ownedActions.entries()) {
+        const qualityScore = perActionQuality(matter) ? member.actionQualityScores[item.action.key] ?? null : member.qualityScore ?? null;
         if (!inSelectedWindow(item.completedAt)) continue;
         const tpaPercent = member.actionTpaRates?.[item.action.key] ?? (Number(member.tpaPercent) || 0);
         const taskFeeCollected = item.value;
@@ -358,7 +360,7 @@ export const buildCollectedKeyActionRows = ({
           matterParties: String(matter?.parties || ''),
           allocationStatus,
           issues,
-          qualitySource: matterFees.qualityScore != null ? 'Case Management quality review' : qualityScore != null ? 'Completed task quality scores' : 'Awaiting quality review',
+          qualitySource: perActionQuality(matter) ? 'Key Action quality review' : matterFees.qualityScore != null ? 'Case Management quality review' : qualityScore != null ? 'Completed task quality scores' : 'Awaiting quality review',
           contractValue: earnings.contractValue,
           progressValue: progress?.progressValue || 0,
           task: item.action.title,
@@ -398,7 +400,10 @@ export const buildProductivityReport = (inputs: any, period: ResolvedReportRange
     caseFeesById: periodFeesByCaseId,
   }) : allRows;
   return buildProductivityReconciliation({ ...inputs, period, allRows,
-    earningRows: paymentRows.filter((row: any) => !period || row.collectedAmount > 0),
+    earningRows: paymentRows.filter((row: any) => !period || row.collectedAmount > 0).map((row: any) => ({ ...row,
+      paymentDates: [...new Set((inputs.periodPayments || []).filter((invoice: any) => String(invoice.caseId) === row.caseId)
+        .map((invoice: any) => invoicePaymentDate(invoice)?.toISOString()).filter(Boolean))].sort(),
+    })),
     historicalFeesByCaseId, periodFeesByCaseId,
   });
 };
@@ -1328,6 +1333,7 @@ export const getMyProductivityEarningsReport = async (req: AuthRequest, res: Res
       tasksByCaseId: memberTasksByCaseId,
       paidInvoicesByCaseId: memberPaidInvoicesByCaseId,
       historicalCollectedByCaseId: memberHistoricalCollectedByCaseId,
+      periodPayments: paidMemberInvoices.filter((invoice: any) => isWithinReportRange(invoicePaymentDate(invoice), period)),
       roleByName,
       selectedMemberName: displayName,
     };

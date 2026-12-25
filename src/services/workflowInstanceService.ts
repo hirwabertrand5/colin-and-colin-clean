@@ -95,6 +95,7 @@ export type CaseStagePercent = {
 };
 
 export type CaseTeamEarnedFee = {
+  pendingQualityActions?: number;
   key: string;
   role: string;
   name: string;

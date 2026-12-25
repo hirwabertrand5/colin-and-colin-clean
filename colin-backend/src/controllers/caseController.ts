@@ -501,6 +501,7 @@ export const createCase = async (req: AuthRequest, res: Response) => {
     const caseNo = String((req.body as any)?.caseNo || '').trim() || (await generateCaseNo());
     const requestedRetainerId = String((req.body as any)?.retainerId || '').trim();
     const casePayload: any = { ...(req.body as any) };
+    delete casePayload.caseManagement;
     // Retainer membership is applied by the dedicated service after the new
     // case exists. A retainer is a shared subscription, so case creation can
     // never reserve or deduct an amount from it.
@@ -1213,6 +1214,7 @@ export const updateCase = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Only RWF is supported.' });
     }
     const updatePayload: any = { ...(req.body as any) };
+    delete updatePayload.caseManagement;
     delete updatePayload._id;
     delete updatePayload.id;
     delete updatePayload.createdAt;

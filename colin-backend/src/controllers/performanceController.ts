@@ -5,6 +5,7 @@ import User from '../models/userModel';
 import Case from '../models/caseModel';
 import WorkflowInstance from '../models/workflowInstanceModel';
 import { resolveDeadlineDateTime } from '../utils/deadlineUtils';
+import { caseQuality } from '../utils/actionQuality';
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const isoToday = () => new Date().toISOString().slice(0, 10);
@@ -212,9 +213,7 @@ async function computeUserPerformance(req: AuthRequest, userName: string, from: 
     const dueISO = dueAt && Number.isFinite(dueAt.getTime()) ? dueAt.toISOString().slice(0, 10) : '';
     const start = stepDate(c?.workflowStartDate) || (c?.createdAt ? new Date(c.createdAt) : null);
     const startISO = start && Number.isFinite(start.getTime()) ? start.toISOString().slice(0, 10) : '';
-    const quality = Number.isFinite(Number(c?.caseManagement?.qualityScore))
-      ? Math.min(100, Math.max(0, Number(c.caseManagement.qualityScore)))
-      : null;
+    const quality = caseQuality(c, inst?.steps?.filter((step: any) => !inst.deletedStepKeys?.includes(step.stepKey)).map((step: any) => step.stepKey));
     const pendingDecision = Boolean(
       !completed &&
       !isClosedCase(c) &&

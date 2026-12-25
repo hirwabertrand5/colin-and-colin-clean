@@ -9,6 +9,7 @@ import {
 } from './workflowPercentages';
 import { resolveDeadlineDateTime } from './deadlineUtils';
 import { SINGLE_CURRENCY } from './currency';
+import { actionQuality, caseQuality, perActionQuality } from './actionQuality';
 import { resolveWorkflowWorkTime, scoreWorkflowTimeliness } from './workflowWorkTime';
 import {
   CASE_ASSIGNMENT_ROLE_CONFIG,
@@ -113,9 +114,9 @@ export const computeStepWorkTimelinessScore = (step: any): number | null =>
   computeStepTimelinessAt(step, resolveStepWorkTime(step));
 
 /** Matter-level Quality Score entered through the Case Management tab. */
-export const getMatterQualityScore = (caseDoc: any): { qualityScore: number | null; qualityScoredBy: string | null; qualityScoredAt: Date | string | null } => {
+export const getMatterQualityScore = (caseDoc: any, keys?: string[]): { qualityScore: number | null; qualityScoredBy: string | null; qualityScoredAt: Date | string | null } => {
   const cm = caseDoc?.caseManagement || {};
-  const qualityScore = toScore(cm?.qualityScore);
+  const qualityScore = caseQuality(caseDoc, keys);
   return {
     qualityScore,
     qualityScoredBy: String(cm?.qualityScoredBy || '').trim() || null,
@@ -123,6 +124,9 @@ export const getMatterQualityScore = (caseDoc: any): { qualityScore: number | nu
   };
 };
 export type CaseTeamEarnedFee = {
+  actionQualityScores: Record<string, number | null>;
+  actionEarnedFees: Record<string, number | null>;
+  pendingQualityActions: number;
   actionTpaRates: Record<string, number>;
   /** Role + person, stable across an owner handover. */
   key: string;
@@ -354,7 +358,7 @@ export const computeCaseTeamEarnedFees = ({
     const ownQualityScores = completedMine
       .map((task: any) => toScore(task?.qualityScore))
       .filter((n): n is number => n !== null);
-    const qualityScore = matterQualityScore !== null
+    const qualityScore = perActionQuality(caseDoc) ? caseQuality(caseDoc, Array.from(spec.keyActionKeys)) : matterQualityScore !== null
       ? matterQualityScore
       : ownQualityScores.length
         ? Math.round((ownQualityScores.reduce((a: number, b: number) => a + b, 0) / ownQualityScores.length) * 10) / 10
@@ -366,7 +370,12 @@ export const computeCaseTeamEarnedFees = ({
     const allocations = rateBases.get(spec.key) || [];
     const totalBase = allocations.reduce((sum, row) => sum + row.base, 0);
     const tpaPercent = totalBase > 0 ? allocations.reduce((sum, row) => sum + row.base * row.rate, 0) / totalBase : allocations.length ? allocations.reduce((sum, row) => sum + row.rate, 0) / allocations.length : tpa.tpaPercent;
-    const earnedFee = computeEarnedFee(spec.taskFeeCollected, tpaPercent, timelinessScore, qualityScore);
+    const actionQualityScores: Record<string, number | null> = Object.fromEntries(allocations.map(row => [row.key, perActionQuality(caseDoc) ? actionQuality(caseDoc, row.key) : qualityScore]));
+    const actionEarnedFees: Record<string, number | null> = Object.fromEntries(allocations.map(row => [row.key,
+      computeEarnedFee(row.base, row.rate, timelinessScore, actionQualityScores[row.key] ?? null)]));
+    const known = Object.values(actionEarnedFees).filter((fee): fee is number => fee !== null);
+    const earnedFee = perActionQuality(caseDoc) ? known.length ? roundMoney(known.reduce((a, b) => a + b, 0)) : null
+      : computeEarnedFee(spec.taskFeeCollected, tpaPercent, timelinessScore, qualityScore);
 
     return {
       key: spec.key,
@@ -375,6 +384,8 @@ export const computeCaseTeamEarnedFees = ({
       userRole,
       tpaPercent,
       actionTpaRates: Object.fromEntries(allocations.map(row => [row.key, row.rate])),
+      actionQualityScores, actionEarnedFees,
+      pendingQualityActions: perActionQuality(caseDoc) ? Object.values(actionQualityScores).filter(score => score === null).length : qualityScore === null ? allocations.length : 0,
       tpaSource: tpa.source,
       timelinessScore,
       qualityScore,
@@ -441,7 +452,8 @@ export const computeCaseEarnedFees = ({
   // Single-currency policy: always report RWF (amounts are never converted).
   const currency = SINGLE_CURRENCY;
   const stages = computeStageBreakdownFromInstance(Array.isArray(workflowInstance?.steps) ? workflowInstance.steps : []);
-  const { qualityScore, qualityScoredBy, qualityScoredAt } = getMatterQualityScore(caseDoc);
+  const { qualityScore, qualityScoredBy, qualityScoredAt } = getMatterQualityScore(caseDoc,
+    (workflowInstance?.steps || []).filter((step: any) => !workflowInstance?.deletedStepKeys?.includes(step.stepKey)).map((step: any) => step.stepKey));
 
   const team = computeCaseTeamEarnedFees({
     caseDoc,

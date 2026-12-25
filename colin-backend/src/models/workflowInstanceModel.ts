@@ -445,6 +445,8 @@ WorkflowInstanceSchema.pre('save', async function () {
   if (!this.$locals.activityRatesUnchanged && (this.isNew || this.isModified('steps'))) await (await import('../services/earningSnapshotService')).captureActivityRates(this, true);
 });
 WorkflowInstanceSchema.post('save', async function (instance) {
+  await (await import('../services/qualityScoringMigration')).syncQualityAverage(instance.caseId,
+    instance.steps.filter(step => !instance.deletedStepKeys?.includes(step.stepKey)).map(step => step.stepKey), instance.$session());
   // Controllers that immediately save case progress take the snapshot in the
   // case save hook, after both records are persisted, before returning success.
   if (instance.$locals.caseProgressSavePending) return;
