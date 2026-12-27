@@ -68,6 +68,7 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   const [returnReason, setReturnReason] = useState('');
   const [qualityDraft, setQualityDraft] = useState('');
   const [qualitySaving, setQualitySaving] = useState(false);
+  const [savingStepKey, setSavingStepKey] = useState('');
   const [documents, setDocuments] = useState<CaseDocument[]>([]);
   const [docLoading, setDocLoading] = useState(false);
   const [docBusy, setDocBusy] = useState(false);
@@ -144,6 +145,8 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   useEffect(() => {
     viewGeneration.current++;
     pendingActions.current = new Map();
+    setSavingStepKey('');
+    setQualitySaving(false);
     setState(null);
     setPendingKeys([]);
     void load();
@@ -251,10 +254,23 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
   };
   const saveActionQuality = async (stepKey: string, score: number) => {
     if (pendingActions.current.size || busy || qualitySaving) return;
-    setQualitySaving(true); setErr('');
-    try { refresh(await saveCaseQualityScore(caseId, score, stepKey)); }
-    catch (error: any) { setErr(error.message || 'Unable to save this Key Action score.'); }
-    finally { setQualitySaving(false); }
+    const generation = viewGeneration.current;
+    setSavingStepKey(stepKey);
+    setQualitySaving(true);
+    setErr('');
+    try {
+      const next = await saveCaseQualityScore(caseId, score, stepKey);
+      if (generation === viewGeneration.current) refresh(next);
+    } catch (error: any) {
+      const message = error.message || 'Unable to save this Key Action score.';
+      if (generation === viewGeneration.current) setErr(message);
+      toast.error(message);
+    } finally {
+      if (generation === viewGeneration.current) {
+        setSavingStepKey('');
+        setQualitySaving(false);
+      }
+    }
   };
   const doReturn = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -310,7 +326,10 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
 
       <AssignedMembersCard state={state} />
 
-      {state.qualityScoringMode === 'per-action' ? <ActionQualityPanel state={state} onSave={saveActionQuality} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} /> : <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft} onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} />}
+      {state.qualityScoringMode !== 'per-action' && (
+        <QualityScorePanel state={state} qualityDraft={qualityDraft} onDraft={setQualityDraft}
+          onSave={doSaveQualityScore} saving={qualitySaving || Boolean(busy) || pendingKeys.length > 0} />
+      )}
 
       {returnStepKey && (
         <form onSubmit={doReturn} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
@@ -334,6 +353,8 @@ export default function CaseManagementTab({ caseId, currentUserName, currentUser
           onApprove={doApprove}
           onReturn={(step) => { setReturnStepKey(step.stepKey); setReturnReason(''); }}
           focusStepKey={focusStepKey}
+          onSaveQuality={saveActionQuality}
+          savingStepKey={savingStepKey}
         />
 
     </div>
@@ -471,21 +492,42 @@ function AssignedMembersCard({ state }: { state: CaseManagementState }) {
     </div>
   );
 }
-function ActionQualityPanel({ state, onSave, saving }: { state: CaseManagementState; onSave: (key: string, score: number) => Promise<void>; saving: boolean }) {
-  return <section className="rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-gray-800" aria-label="Key Action quality scores">
-    <div className="flex items-center justify-between gap-4"><div><h3 className="font-semibold">Quality by Key Action</h3><p className="mt-1 text-xs text-gray-500">Each action has its own review. Only the assigned Reviewer or Approver can enter scores. Unscored actions stay pending.</p></div>
-    <div className="text-right"><strong className="text-2xl">{state.qualityScore == null ? 'Pending' : state.qualityScore + '%'}</strong><div className="text-xs text-gray-500">Case average · {state.qualityScoredActions || 0} of {state.steps.length} scored</div></div></div>
-    <div className="mt-4 divide-y divide-gray-200">{state.steps.map(step => <ActionQualityInput key={step.stepKey} step={step} editable={state.canEnterQualityScore} saving={saving} onSave={onSave} />)}</div>
-  </section>;
-}
-function ActionQualityInput({ step, editable, saving, onSave }: { step: CaseManagementStep; editable: boolean; saving: boolean; onSave: (key: string, score: number) => Promise<void> }) {
+function ActionQualityInput({ step, editable, disabled, saving, onSave }: {
+  step: CaseManagementStep;
+  editable: boolean;
+  disabled: boolean;
+  saving: boolean;
+  onSave: (key: string, score: number) => Promise<void>;
+}) {
   const [draft, setDraft] = useState(step.qualityScore == null ? '' : String(step.qualityScore));
   useEffect(() => setDraft(step.qualityScore == null ? '' : String(step.qualityScore)), [step.qualityScore]);
   const ready = ['Done', 'Awaiting Review', 'Awaiting Approval', 'Completed'].includes(step.status);
   const valid = draft.trim() !== '' && Number.isFinite(Number(draft)) && Number(draft) >= 0 && Number(draft) <= 100;
-  return <div className="flex flex-wrap items-center justify-between gap-3 py-3"><div><div className="text-sm font-medium">{step.title}</div><div className="text-xs text-gray-500">{step.qualityScore == null ? 'Not scored' : step.qualityScore + '%'}{step.qualityScoredBy ? ' · Reviewed by ' + step.qualityScoredBy : ''}</div></div>
-    {editable && ready ? <div className="flex items-center gap-2"><input aria-label={'Quality score for ' + step.title} type="number" min={0} max={100} step="0.1" value={draft} onChange={event => setDraft(event.target.value)} className="w-24 rounded border border-gray-300 bg-transparent px-2 py-1 text-sm" /><button type="button" disabled={saving || !valid} onClick={() => void onSave(step.stepKey, Number(draft))} className="rounded bg-gray-900 px-3 py-2 text-xs text-white disabled:opacity-50">Save score</button></div> : <span className="text-xs text-gray-500">{ready ? 'Reviewer / Approver only' : 'Available when work is finished'}</span>}
-  </div>;
+  const changed = valid && Number(draft) !== step.qualityScore;
+  if (!ready && step.qualityScore == null) return null;
+  return (
+    <div className="case-action-quality text-xs text-gray-600 dark:text-gray-300">
+      {editable && ready ? (
+        <form className="case-action-quality-controls" onSubmit={event => {
+          event.preventDefault();
+          if (changed && !disabled) void onSave(step.stepKey, Number(draft));
+        }}>
+          <label>Quality (%)
+            <input aria-label={'Quality score for ' + step.title} type="number" min={0} max={100}
+              step="0.1" required placeholder="0–100" value={draft} disabled={saving}
+              onChange={event => setDraft(event.target.value)}
+              className="rounded border border-gray-300 bg-white text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100" />
+          </label>
+          <button type="submit" disabled={disabled || !changed} aria-busy={saving}>
+            {saving ? 'Saving…' : 'Save score'}
+          </button>
+        </form>
+      ) : (
+        <span>Quality score <strong>{step.qualityScore == null ? 'Pending' : step.qualityScore + '%'}</strong></span>
+      )}
+      {step.qualityScoredBy && <span>Reviewed by {step.qualityScoredBy}</span>}
+    </div>
+  );
 }
 function QualityScorePanel({ state, qualityDraft, onDraft, onSave, saving }: { state: CaseManagementState; qualityDraft: string; onDraft: (v: string) => void; onSave: () => void; saving: boolean }) {
   return (
@@ -548,6 +590,8 @@ function KeyActionsList(props: {
   onRequestApproval: (step: CaseManagementStep) => void;
   onApprove: (step: CaseManagementStep) => void;
   onReturn: (step: CaseManagementStep) => void;
+  onSaveQuality: (key: string, score: number) => Promise<void>;
+  savingStepKey: string;
   focusStepKey?: string;
 }) {
   const {
@@ -561,6 +605,8 @@ function KeyActionsList(props: {
     onRequestApproval,
     onApprove,
     onReturn,
+    onSaveQuality,
+    savingStepKey,
     focusStepKey,
   } = props;
   const missingPercentages = state.earnedFees.missingKeyActionPercentages || [];
@@ -641,7 +687,17 @@ function KeyActionsList(props: {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
+          {state.qualityScoringMode === 'per-action' && (
+            <div className="text-right text-xs text-gray-500 dark:text-gray-400">
+              <div className="uppercase tracking-wider">Case average</div>
+              <div className="text-2xl font-semibold text-gray-900 dark:text-gray-100">
+                {state.qualityScore == null ? 'Pending' : state.qualityScore + '%'}
+              </div>
+              <div>{state.qualityScoredActions ?? 0} of {state.steps.length} scored</div>
+              {state.previousCaseQualityScore != null && <div>Previous case score: {state.previousCaseQualityScore}%</div>}
+            </div>
+          )}
           <div className="text-right">
             <div className="text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400">Completed</div>
             <div className="text-2xl font-semibold text-gray-900 dark:text-gray-100">
@@ -758,7 +814,7 @@ function KeyActionsList(props: {
                     : 'border-gray-200 dark:border-gray-700',
               ].join(' ')}
             >
-              <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
+              <div className="case-action-heading px-5 py-4">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900 text-[11px] font-semibold text-white dark:bg-gray-100 dark:text-gray-900">
@@ -787,7 +843,11 @@ function KeyActionsList(props: {
                   <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${chipClass}`}>{LIFECYCLE_LABEL[step.status] || step.status}</span>
                   {stepSaving ? <Loader2 aria-label="Syncing in background" className="h-3.5 w-3.5 animate-spin text-gray-400" /> : null}
                 </div>
-
+                {state.qualityScoringMode === 'per-action' && (
+                  <ActionQualityInput step={step} editable={state.canEnterQualityScore}
+                    disabled={Boolean(busy) || pendingKeys.length > 0} saving={savingStepKey === step.stepKey}
+                    onSave={onSaveQuality} />
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 px-5 py-3 text-xs text-gray-600 dark:text-gray-400 sm:grid-cols-2 lg:grid-cols-3">

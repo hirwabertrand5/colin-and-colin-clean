@@ -362,7 +362,7 @@ async function main() {
     await periodSelect.selectOption('daily');
     await personal.getByText('No matching records.', { exact: true }).waitFor();
     await periodSelect.selectOption('weekly');
-    await personal.getByRole('group', { name: 'Productivity detail view' }).getByRole('button', { name: 'Fees Earned', exact: true }).click();
+    await personal.getByRole('group', { name: 'Productivity detail view' }).getByRole('button', { name: 'Fees for completed work', exact: true }).click();
     await personal.getByLabel('Earnings detail total').getByText('Pending', { exact: true }).waitFor();
     failReport = true;
     await periodSelect.selectOption('quarterly');

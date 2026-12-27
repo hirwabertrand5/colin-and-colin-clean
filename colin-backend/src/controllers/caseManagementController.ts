@@ -19,13 +19,12 @@ import {
   normalizeEffectiveWorkflowSteps,
 } from '../utils/caseEarnedFees';
 import { buildRoleByName, resolveMemberTpa } from '../utils/workflowPercentages';
-import { canEnterQualityScore, isAllowedQualityScoreRole } from '../utils/caseAssignmentPermissions';
+import { canEnterQualityScore as canScoreMatter } from '../utils/caseAssignmentPermissions';
 import { completeStepForCase, completeReviewedStepsForCase, reconcileInstanceTemplateWithCanonical } from './workflowController';
 import { identityMatches } from '../utils/caseAssignments';
 import { returnCaseWorkForCorrections } from '../services/caseWorkCorrectionService';
 import { classifyWorkflowWork } from '../utils/workflowWorkTime';
-import { actionQuality, caseQuality, perActionQuality } from '../utils/actionQuality';
-import { resolveAssignedSlot } from '../utils/caseAssignmentPermissions';
+import { actionQuality, caseQuality, perActionQuality, qualityNumber } from '../utils/actionQuality';
 
 const isAdmin = (role?: string) =>
   role === 'managing_director' ||
@@ -40,12 +39,6 @@ const isAdmin = (role?: string) =>
   role === 'originating_attorney' ||
   role === 'executive_assistant';
 
-/**
- * Quality Score editing is restricted to the Reviewer and Approver of the case
- * and to Managing Partner / Partner / Executive Assistant roles. The Case
- * Initiator is never allowed to enter or edit the Quality Score. The rule lives
- * in `canEnterQualityScore` so this handler and the state builder agree.
- */
 const normalizeIdentity = (value: unknown) => String(value || '').trim().toLowerCase();
 
 const actorFromReq = (req: AuthRequest) => ({
@@ -96,17 +89,9 @@ const isCaseInitiator = (caseDoc: any, req: AuthRequest) => {
   return Boolean(assignments.initiator && match(assignments.initiator));
 };
 
-/**
- * Single source of truth for Quality Score permission: the Reviewer and the
- * Approver of the matter, plus the senior supervisory roles — never the Case
- * Initiator. Used both when building the Case Management state (to decide
- * whether the input is shown) and when saving the score, so the UI can never
- * offer an action the API refuses.
- */
-const canEnterQualityScoreFor = (caseDoc: any, req: AuthRequest, myRole?: string) => {
-  if (isCaseInitiator(caseDoc, req)) return false;
-  return ['reviewer', 'approver'].includes(resolveAssignedSlot(caseDoc, req.user || {}));
-};
+// Use the same assignment check for the inline controls and the save endpoint.
+const canEnterQualityScoreFor = (caseDoc: any, req: AuthRequest) =>
+  !isCaseInitiator(caseDoc, req) && canScoreMatter(caseDoc, req.user);
 
 const findAssignedUserIds = (names: string[], users: any[]) => {
   const ids: string[] = [];
@@ -183,10 +168,7 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
   const myRole = resolveMyCaseRole(caseDoc, req);
   const { qualityScore, qualityScoredBy, qualityScoredAt } = getMatterQualityScore(caseDoc);
 
-  // Quality Score editing is available to the Reviewer and the Approver of this
-  // matter, and to the Managing Partner / Partner / Executive Assistant roles —
-  // never to the Case Initiator (who may also hold one of those roles).
-  const canEnterQualityScore = canEnterQualityScoreFor(caseDoc, req, myRole);
+  const canEnterQualityScore = canEnterQualityScoreFor(caseDoc, req);
 
   return {
     caseId: String(caseDoc?._id || ''),
@@ -200,6 +182,7 @@ const buildCaseManagementState = async ({ caseDoc, template, inst, tasks, collec
     canEnterQualityScore,
     qualityScoringMode: perActionQuality(caseDoc) ? 'per-action' : 'legacy',
     qualityScoredActions: (caseDoc.caseManagement?.keyActionQualityScores || []).filter((row: any) => effectiveSteps.some((step: any) => step.stepKey === row.stepKey)).length,
+    previousCaseQualityScore: perActionQuality(caseDoc) ? qualityNumber(caseDoc.caseManagement?.legacyQualityReview?.score) : null,
     qualityScore: perActionQuality(caseDoc) ? caseQuality(caseDoc, effectiveSteps.map((step: any) => step.stepKey)) : qualityScore,
     qualityScoredBy,
     qualityScoredAt,
@@ -474,13 +457,8 @@ export const setQualityScore = async (req: AuthRequest, res: Response) => {
     const ctx = await loadCaseManagementContext(req);
     if (!ctx.caseDoc) return res.status(404).json({ message: 'Case not found.' });
 
-    // The Reviewer and the Approver of the matter enter the Quality Score, as
-    // do the Managing Partner / Partner / Executive Assistant roles. The Case
-    // Initiator is never allowed to, even when they also hold one of those
-    // roles.
-    const myRole = resolveMyCaseRole(ctx.caseDoc, req);
-    if (myRole === 'initiator' || isCaseInitiator(ctx.caseDoc, req) || !canEnterQualityScoreFor(ctx.caseDoc, req, myRole)) {
-      return res.status(403).json({ message: 'Only the Reviewer or Approver of this matter, or a Managing Partner, Partner or Executive Assistant, can enter the Quality Score. The Case Initiator cannot.' });
+    if (!canEnterQualityScoreFor(ctx.caseDoc, req)) {
+      return res.status(403).json({ message: 'Only the assigned Reviewer or Approver can enter a quality score. The Case Initiator cannot score this matter.' });
     }
 
     const score = qualityScore === null || qualityScore === undefined || typeof qualityScore === 'boolean' || String(qualityScore).trim() === '' ? NaN : Number(qualityScore);

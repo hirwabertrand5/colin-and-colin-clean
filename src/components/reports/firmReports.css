@@ -53,7 +53,7 @@
 .fr-records-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 18px 20px; border-bottom: 1px solid var(--fr-line); }
 .fr-records-heading h2 { font-size: 15px; font-weight: 650; margin: 0; }
 .fr-records-heading p { font-size: 11px; color: var(--fr-muted); margin: 4px 0 0; }
-.fr-view-switch { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: #f0f3f6; }
+.fr-view-switch { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 8px; background: #f0f3f6; }
 .fr-view-switch button { padding: 7px 12px; border: 0; border-radius: 6px; font-size: 11px; cursor: pointer; color: #64748b; }
 .fr-view-switch button[aria-pressed="true"] { color: #142c47; background: #fff; font-weight: 650; box-shadow: 0 1px 3px #142c4714; }
 .fr-records-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px 20px; }

@@ -16,7 +16,10 @@ export default function ProductivityOverview({ data, view = 'earnings' }: { data
   const metrics = [
     { label: view === 'payments' ? 'Fees funded by payments' : 'Fees for completed work', value: money(earnings.totalFeeEarned), basis: view === 'payments' ? 'Client payments received in selected dates' : labels.taskDate, primary: true },
     { label: view === 'payments' ? 'Collected base funded by payments' : labels.collectedBase, value: money(earnings.totalTaskFeeCollected), basis: view === 'payments' ? labels.paymentDate : labels.taskDate },
-    ...(view === 'payments' ? [] : [
+    ...(view === 'payments' ? [
+      { label: 'Funded Key Actions', value: earnings.keyActionsCompleted, basis: labels.paymentDate },
+      { label: labels.pendingFees, value: earnings.pendingFeeRecords, basis: labels.paymentDate },
+    ] : [
       { label: labels.keyActionsChecked, value: comparison?.selectedPeriod.keyActionsChecked ?? unavailable, basis: labels.taskDate },
       { label: labels.mattersCompleted, value: summary?.completedTasks ?? unavailable, basis: labels.taskDate },
     ]),
@@ -35,7 +38,7 @@ export default function ProductivityOverview({ data, view = 'earnings' }: { data
   ];
   return <section className="fr-productivity-summary" aria-label="Productivity summary">
     <div className="fr-section-heading">
-      <h2>Productivity</h2>
+      <h2>{view === 'payments' ? 'Payments & Fees' : 'Productivity'}</h2>
       <span className="fr-scope">{data.selectedMember?.name || 'All team members'}{data.selectedMember?.role ? ` · ${data.selectedMember.role.replace(/_/g, ' ')}` : ''}</span>
     </div>
     <div className="fr-metrics">
@@ -70,7 +73,9 @@ export default function ProductivityOverview({ data, view = 'earnings' }: { data
     <details className="fr-sources" aria-label="Calculation sources">
       <summary>Sources & calculation</summary>
       <dl>
-        <div><dt>Reporting period</dt><dd>Work completed within the selected dates, valued using current confirmed collections and recorded scores. Pending fees are excluded from known totals.</dd></div>
+        <div><dt>Reporting period</dt><dd>{view === 'payments'
+          ? 'Client payments received within the selected dates can fund work completed earlier.'
+          : 'Work completed within the selected dates is valued using current confirmed collections and recorded scores.'} Pending fees are excluded from known totals.</dd></div>
         <div><dt>Case Management</dt><dd>Key Actions, Assignment History, Case Number or Parties.</dd></div>
         <div><dt>{labels.collectedBase}</dt><dd>Contract Value × Key Action Percentage, capped by Paid invoices.</dd></div>
         <div><dt>{labels.qualityScore} & {labels.timelinessScore}</dt><dd>Case Management quality review; task scores where applicable. Timeliness: Case Workspace.</dd></div>

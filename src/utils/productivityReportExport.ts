@@ -38,10 +38,10 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
         rows: numbered([
           ['Selected Staff Member', data.selectedMember?.name || 'All team members'],
           ['Selected Period', data.range.from === '0001-01-01' ? 'All time' : `${periodLabel} (${data.range.from} to ${data.range.to})`],
-          ['Work and earnings date basis', view === 'payments' ? 'Client payment dates; earlier completed work may appear when paid in this period' : 'Key Action completion date; selected dates are inclusive in the firm timezone'],
+          ['Work and earnings date basis', view === 'payments' ? 'Client payment dates in the selected period, including payments for earlier work' : 'Key Action completion date, inclusive of both dates in the firm timezone'],
           ['Detail view', view === 'payments' ? 'Fees funded by payments in selected dates' : view === 'earnings' ? `${labels.feesEarned} · ${labels.taskDate}` : `${labels.keyActionsCompleted} · ${labels.taskDate}`],
-          ['Details included', view === 'earnings' ? 'Funded work completed within the selected dates' : 'All work completed within the selected dates'],
-          ['Detail collected base source', comparison?.collectionBasis || 'Current confirmed Paid collections linked to each matter, with recorded scores and TPA'],
+          ['Details included', view === 'payments' ? 'Work funded by client payments received within the selected dates' : view === 'earnings' ? 'Funded work completed within the selected dates' : 'All work completed within the selected dates'],
+          ['Detail collected base source', view === 'payments' ? 'Paid invoices linked to each matter in the payment period' : comparison?.collectionBasis || 'Current confirmed Paid collections linked to each matter, with recorded scores and TPA'],
           ['Timezone', comparison?.timeZone || 'Africa/Kigali'],
           ['Detail issue filter', issue], ['Detail search', search || 'None'],
           ['Detail sort', sortKey ? `${sortKey} (${sortDir})` : 'Report order'],
@@ -53,10 +53,10 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
       {
         title: view === 'payments' ? 'Payment-based Fee Summary' : 'Productivity Summary', headers: ['#', 'Metric', 'Value'],
         rows: numbered([
-          [labels.keyActionsCompleted, work.keyActionsCompleted],
+          [view === 'payments' ? 'Funded Key Actions' : labels.keyActionsCompleted, work.keyActionsCompleted],
           [labels.keyActionRecords, work.contributionRecords],
-          [view === 'payments' ? 'Funded matters' : labels.mattersCompleted, view === 'payments' ? new Set(rows.map(row => row.caseId)).size : summary?.completedTasks ?? 0],
-          ['Collected base for selected-period completed work', money(earnings.totalTaskFeeCollected)],
+          [view === 'payments' ? 'Funded matters' : labels.mattersCompleted, view === 'payments' ? new Set(scope.paymentRows.map(row => row.caseId).filter(Boolean)).size : summary?.completedTasks ?? 0],
+          [view === 'payments' ? 'Collected base funded by payments' : 'Collected base for selected-period completed work', money(earnings.totalTaskFeeCollected)],
           [view === 'payments' ? 'Fees funded by payments' : 'Fees for completed work', nullableMoney(earnings.totalFeeEarned)],
           ['Pending Quality Scores', work.pendingQualityScores],
           ['Pending Timeliness Scores', work.pendingTimelinessScores],
@@ -68,7 +68,7 @@ export function buildProductivityExport(options: ProductivityExportOptions): Exc
         ]),
       },
       {
-        title: `${labels.metrics} · ${labels.taskDate}`,
+        title: `${labels.metrics} · ${view === 'payments' ? labels.paymentDate : labels.taskDate}`,
         headers: ['#', view === 'payments' ? 'Client payment dates' : 'Action completed', 'Staff', 'Matter', 'Key Action', 'Collected Key Action Base', 'TPA', 'Timeliness Score', 'Quality Score', 'Formula', 'Fee Earned', 'Matter ID', 'Assignment role', 'Section', 'Key Action %', 'Matter contract value', 'Matter Paid invoices', 'Allocation status', 'Quality source', 'Review issues', 'Parties', 'Timeliness status', 'Key Action key', ...(view === 'payments' ? ['Work completed'] : [])],
         rows: numbered(rows.map(row => [
           view === 'payments' ? (row.paymentDates?.map(value => new Date(value).toLocaleDateString('en-GB', { timeZone: comparison?.timeZone || 'Africa/Kigali' })).join('; ') || 'Payment date not recorded') : row.completedAt ? new Date(row.completedAt).toLocaleString('en-GB', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: comparison?.timeZone || 'Africa/Kigali' }) : 'Pending',
@@ -121,7 +121,7 @@ export async function exportProductivityReport(kind: 'excel' | 'pdf', options: P
   const pages = doc.getNumberOfPages();
   for (let page = 1; page <= pages; page++) {
     doc.setPage(page); doc.setFontSize(8);
-    doc.text(`Productivity Report | Page ${page} of ${pages}`, 10, doc.internal.pageSize.getHeight() - 6);
+    doc.text(`${sheet.title} | Page ${page} of ${pages}`, 10, doc.internal.pageSize.getHeight() - 6);
   }
   doc.save(`${filename}.pdf`);
 }

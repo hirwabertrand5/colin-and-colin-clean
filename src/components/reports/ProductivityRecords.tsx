@@ -32,7 +32,9 @@ export default function ProductivityRecords(props: Props) {
       </div>
     </div>
     <div className="fr-valuation" role="note">
-      {view === 'payments' ? 'Shows completed work funded by client payments received in your selected dates. Example: October work paid in December belongs here. Each fee is counted once, even if a matter has several payments. This is not a staff payout statement.' : 'Shows work completed in your selected dates. Fees use confirmed collections and recorded reviews. To see fees funded by payments received in these dates, choose Payments & Fees.'}
+      {view === 'payments'
+        ? 'This view uses client payment dates. Work completed in October can appear here if the client paid in December. Each contribution appears once, with the payment dates for its matter.'
+        : 'This view uses Key Action completion dates. Fees reflect confirmed collections and recorded scores. Choose Payments & Fees to see fees by client payment date.'}
     </div>
     {view === 'completedWork' && <div className="fr-valuation" aria-label="Completed-work valuation">
       <span>{labels.staffEarnedFees}</span><strong>{work.totalFeeEarned == null ? 'Pending' : money(work.totalFeeEarned)}</strong>

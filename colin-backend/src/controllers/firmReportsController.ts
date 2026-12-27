@@ -399,10 +399,21 @@ export const buildProductivityReport = (inputs: any, period: ResolvedReportRange
     historicalCollectedByCaseId: inputs.paidInvoicesByCaseId,
     caseFeesById: periodFeesByCaseId,
   }) : allRows;
+  // A matter can have several receipts. Link their dates without repeating its fees.
+  const receipts = new Map<string, Set<string>>();
+  for (const invoice of inputs.periodPayments || []) {
+    const date = invoicePaymentDate(invoice);
+    if (!invoice.caseId || !date || !isWithinReportRange(date, period)) continue;
+    const payment = new Date(date);
+    if (!Number.isFinite(payment.getTime())) continue;
+    const key = String(invoice.caseId);
+    if (!receipts.has(key)) receipts.set(key, new Set());
+    receipts.get(key)!.add(payment.toISOString());
+  }
+  const paymentDatesByCase = new Map(Array.from(receipts, ([key, dates]) => [key, [...dates].sort()] as const));
   return buildProductivityReconciliation({ ...inputs, period, allRows,
-    earningRows: paymentRows.filter((row: any) => !period || row.collectedAmount > 0).map((row: any) => ({ ...row,
-      paymentDates: [...new Set((inputs.periodPayments || []).filter((invoice: any) => String(invoice.caseId) === row.caseId)
-        .map((invoice: any) => invoicePaymentDate(invoice)?.toISOString()).filter(Boolean))].sort(),
+    earningRows: paymentRows.filter((row: any) => row.collectedAmount > 0).map((row: any) => ({
+      ...row, paymentDates: paymentDatesByCase.get(row.caseId) || [],
     })),
     historicalFeesByCaseId, periodFeesByCaseId,
   });
@@ -692,6 +703,7 @@ export const getFirmReports = async (req: AuthRequest, res: Response) => {
     }) : selectedMatters;
     const productivityInputs = {
       matters: earningsMatters,
+      periodPayments: invoicesByPaymentDate,
       templatesById: workflowTemplateById,
       instancesByCaseId,
       tasksByCaseId,
@@ -1333,7 +1345,7 @@ export const getMyProductivityEarningsReport = async (req: AuthRequest, res: Res
       tasksByCaseId: memberTasksByCaseId,
       paidInvoicesByCaseId: memberPaidInvoicesByCaseId,
       historicalCollectedByCaseId: memberHistoricalCollectedByCaseId,
-      periodPayments: paidMemberInvoices.filter((invoice: any) => isWithinReportRange(invoicePaymentDate(invoice), period)),
+      periodPayments: paidMemberInvoices,
       roleByName,
       selectedMemberName: displayName,
     };

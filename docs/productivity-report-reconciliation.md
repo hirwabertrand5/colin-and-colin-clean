@@ -1,8 +1,10 @@
 # Productivity report reconciliation
 
-The Productivity report's headline **Fees Earned**, record dates and PDF/Excel downloads use the selected **Key Action completion period** in the firm timezone (`APP_TIMEZONE`, default `Africa/Kigali`). A custom November 25 to December 22 range includes both boundary days and excludes October work, even if that earlier work was paid during the selected period.
+The Productivity Report opens on **Fees for completed work**. This view and **Key Actions Completed** use the selected **Key Action completion period** in the firm timezone (`APP_TIMEZONE`, default `Africa/Kigali`). A custom November 25 to December 22 range includes both boundary days and excludes October work, even if that earlier work was paid during the selected period.
 
-The earnings view includes funded work completed in the selected range, valued using current all-time Paid collections linked to each matter, recorded TPA rates and current scores. The completed-work view additionally includes unpaid work. This is a current valuation of selected-period work, not a historical snapshot of its value at completion. The financial dashboard continues to use payment dates (`paidAt`, with `updatedAt` for legacy invoices); its unchanged figures appear only in a collapsed, explicitly labelled comparison and are excluded from Productivity downloads.
+The earnings view includes funded work completed in the selected range, valued using current all-time Paid collections linked to each matter, recorded TPA rates and current scores. The completed-work view additionally includes unpaid work. Both show the current valuation of that work.
+
+**Payments & Fees** uses the financial dashboard's payment dates (`paidAt`, with `updatedAt` for legacy invoices). It can include October work funded by December payments. Each contribution appears once with its matter's payment dates and its own completion date. PDF and Excel downloads follow the selected view. The comparison with dashboard totals stays on screen only.
 
 | Value | Source and meaning |
 | --- | --- |

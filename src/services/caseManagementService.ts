@@ -48,6 +48,7 @@ export type CaseManagementStep = {
 export type CaseManagementState = {
   qualityScoringMode?: 'legacy' | 'per-action';
   qualityScoredActions?: number;
+  previousCaseQualityScore?: number | null;
   caseId: string;
   caseNo: string;
   parties: string;
