@@ -2,20 +2,20 @@
 
 Use a staging database with synthetic prospects and matters. Run the API with its reminder scheduler and a MongoDB replica set. Use a coordinator, a responsible associate, a responsible partner and a different managing partner. All accounts must be active. Use separate browser profiles so you can check permissions.
 
-## 1. Confirm test mode
+## 1. Check delivery settings
 
 1. Sign in as an Executive Assistant or Senior Executive Assistant. Open **Client Experience**.
-2. Check that the test banner shows **hirwabertrand10@gmail.com**. Stop before sending if that banner is missing.
-3. Open **Settings**. Check the link validity, 90-day option and reminders. Leave the live email setting unchanged during testing.
+2. Use an isolated staging email provider that captures all outbound mail. Check that **Settings → Feedback receiving email** shows the firm inbox or your authorized staging inbox.
+3. Check the link validity, 90-day option and reminders. Confirm that the invitation preview shows the intended client email.
 4. Use the built-in **Refresh** button after a background action. The server checks closures and milestones every minute. The age check runs at startup and about every 15 minutes.
 
-Feedback invitations, receipts and summary emails go to the test address. Partner notifications still appear inside the app. A copied link is usable by anyone who has it, so keep test links private. For manual testing without an email provider, use **Generate Feedback Link** and **Copy link**. If the link was generated automatically or the page was refreshed, use **Regenerate**. This replaces the old link and clears its draft.
+Check the captured messages. Invitations and receipts should go to the client on the invitation. Only the firm inbox should receive the summary with the answers. Partner notifications still appear inside the app. A copied link is usable by anyone who has it, so keep test links private. For manual testing without an email provider, use **Generate Feedback Link** and **Copy link**. If the link was generated automatically or the page was refreshed, use **Regenerate**. This replaces the old link and clears its draft.
 
 ## 2. Lost prospect questionnaire
 
 1. In **Intake & Prospects**, create a sample prospect with a named partner and associate, a contact email, and an estimated fee.
 2. Mark the prospect **Non-Converted**, choose an outcome and save. Check **Client Experience → Feedback Links** for one invitation. Under **Matters → Closed Matters**, search by the prospect number. The row should show **Non-Converted** and **Pending assessment**. Select **Assessment** to open the matching record in Client Experience.
-3. Open the invitation in a private window. Check for one dropdown containing 11 reasons under four headings. Choose **Fees or budget considerations**, enter an optional comment and acknowledge the notice.
+3. Open the invitation in a private window. Check for one dropdown containing 11 reasons under four headings. Choose **Fees or budget considerations**, and enter an optional comment. Verify that the form has no notice checkbox.
 4. Wait for **Progress saved**, reload to check the draft, and submit. Reopen the same link. It should show the confirmation without allowing a second submission.
 5. Check **Responses** for the client reason. No internal assessment, staff names or approval controls should appear on the public form.
 
@@ -66,15 +66,15 @@ Set-Location colin-backend
 node dist/scripts/verifyClientFeedback.js --ui
 ```
 
-The verification uses an isolated, disposable replica set and intercepts email delivery. It does not confirm real inbox delivery. Check the test inbox separately with a staging mail provider.
+The verification uses an isolated, disposable replica set and intercepts email delivery. It checks the client and firm recipients, suppression of pending test mail and submission without a notice. It cannot verify inbox delivery.
 
 ## Rules to confirm with management
 
 - The executive administrator uses the existing Executive Assistant or Senior Executive Assistant account. The responsible associate or partner can also complete the assessment. Only the responsible partner can approve. If that account is unavailable or has no partner role, a Managing Partner can approve.
 - Red Flags go to the responsible partner and managing partners. When the prospect assignment is unavailable, the system looks for a matching partner in the matter's partner-in-charge, reviewer and signer fields, in that order. The fallback owner is a managing partner, then the invitation reviewer.
 - A recent completion invitation can count toward closure to avoid sending a duplicate. The window is 14 days. A sent or manually delivered link must still be valid, or the client must have submitted it.
-- Test delivery counts toward closure in the test environment. Keep these checks on sample records. Enabling live delivery does not automatically reissue test invitations.
+- Test delivery counts toward closure in the test environment. Keep these checks on sample records.
 
 ## Live rollout
 
-Leave **CLIENT_EXPERIENCE_LIVE** unset or false until the firm authorizes live sending. After approval, check milestone mappings, review pending invitations and change the summary recipient to **info@colinandcolin.com** in Client Experience settings. Enable **CLIENT_EXPERIENCE_LIVE=true** on the backend and restart it only when ready for real client invitations and receipts. Changing the receiving address alone does not enable live delivery.
+Review client contact addresses, milestone mappings, outstanding invitations and matters awaiting closure. Deploy the backend first, then the frontend. The default summary inbox is **info@colinandcolin.com**. The service automatically updates the previously saved test address and preserves custom inboxes. The old test banner and redirect are gone. Earlier invitations are not automatically resent. Verify the thank-you page shows no reference code, including after refresh.

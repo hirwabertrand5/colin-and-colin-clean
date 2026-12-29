@@ -6,13 +6,15 @@ The workspace has Overview, Feedback Links, Responses, and Follow-Up Actions. It
 
 ## Receiving email
 
-The initial feedback receiving address is **hirwabertrand10@gmail.com**. It applies only to feedback summaries. Intake settings and all other email routing are unchanged. A coordinator can change this address under **Client Experience → Settings → Feedback receiving email** after confirmation. No automatic switch to the firm address is configured.
+Client invitations, reminders and receipts go to the email on the invitation. If the invitation has no email, share the private link directly. The firm still receives the feedback summary. The default summary inbox is **info@colinandcolin.com**. A coordinator can change it under **Client Experience → Settings → Feedback receiving email**. Intake uses its own settings.
+
+The first settings lookup replaces the former test inbox with the firm address and preserves other configured inboxes. Previously queued messages redirected to the test inbox are suppressed. Previously sent invitations are never automatically reissued as part of the switch.
 
 ## Invitations and responses
 
 - Generate a private invitation, choose its questionnaire and reviewer, and set a validity of 1–30 days. The client email is optional when sharing a copied link.
 - Copy the link or compose and send an invitation through the existing configured email provider. Email status is separate from link and review status.
-- Only the initial generation and explicit regeneration return the raw link. Regeneration invalidates the previous link and clears its draft; submitted responses remain immutable.
+- Only the initial generation and explicit regeneration return the raw link. Regeneration invalidates the previous link and clears its draft. Submitted responses remain immutable.
 - Public forms require no client account. Drafts save automatically, with revision checks for conflicting tabs. An expired, revoked, replaced, or submitted invitation cannot accept another response.
 - Submission stores the response, queues its receiving summary/client receipt, writes the in-app notification, and records activity in one database transaction. The existing email worker retries temporary failures. Staff can inspect delivery status and retry failed notifications.
 - Ratings at or below the configured threshold, negative recommendation/future-instruction answers, and lost-prospect service concerns create a follow-up and red flag. Reviews require an owner and deadline for follow-up and a resolution before closing it. Complaints are recorded only when a reviewer explicitly selects that option.
@@ -22,9 +24,9 @@ Coordinators can see all feedback. Other staff can access invitations they creat
 
 ## Configuration and deployment
 
-Deploy the frontend and backend together. Existing `PUBLIC_CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, and optional `EMAIL_REPLY_TO` settings apply; no new provider is needed. As with intake, submission transactions require MongoDB replica-set support. Native invitation links use `/feedback/form/:token`. Feedback response mail is transactional and independent of the internal notification email rollout switch.
+Deploy the backend before the frontend so the API accepts submissions without a notice checkbox. Existing `PUBLIC_CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, and optional `EMAIL_REPLY_TO` settings apply. As with intake, submission transactions require MongoDB replica-set support. Native invitation links use `/feedback/form/:token`. Feedback response mail is transactional and independent of the internal notification email rollout switch.
 
-Marking a prospect Non-Converted now generates a native lost-prospect invitation when a contact email is available. Other questionnaires are generated and sent manually; they do not introduce unsolicited automatic matter-completion emails.
+Automatic invitations can reach clients when a prospect is marked Non-Converted, when a configured milestone or 90-day check-in becomes due, or before matter closure. Check contact addresses, automation settings and pending records before deploying.
 
 ## Verification
 
@@ -35,10 +37,4 @@ npm.cmd run build
 npm.cmd --prefix colin-backend run verify:client-experience
 ```
 
-The test suite uses synthetic records and intercepts the email provider. It never opens the production database. Screenshots are saved in the operating system temporary directory. To explicitly send a separate delivery smoke test only to the requested receiving address, run:
-
-```powershell
-node colin-backend/dist/scripts/verifyClientFeedback.js --send-test-email
-```
-
-That optional step reads only the email settings from the backend environment file for the smoke test. Provider acceptance confirms a send attempt; it does not verify placement in the recipient’s inbox.
+The test suite uses synthetic records, a disposable database and an intercepted email provider. It verifies the intended recipients without sending email. Screenshots are saved in the operating system temporary directory.

@@ -1,4 +1,4 @@
-import { feedbackRecipient, feedbackTestMode } from '../../../config/feedbackDelivery';
+import { FEEDBACK_INBOX, wasFeedbackTestInbox } from '../../../config/feedbackDelivery';
 import { EXPERIENCE_VERSION, answerLabel } from '../../../config/clientFeedbackSchema';
 import { openFlag, syncFlag, resolvePartners, partnerFor, partners } from './feedbackAlerts';
 import { validateRules } from './feedbackRules';
@@ -20,7 +20,7 @@ import { createNotification } from '../../../services/notifyService';
 import { publicClientOrigin } from '../../../services/digitalIntakeService';
 import { getEmailConfiguration, sendEmailResend, validEmail } from '../../../services/emailResendService';
 import { brandedEmail, emailAction, emailDate, emailParagraph, escapeEmailText } from '../../../services/emailBranding';
-import { FEEDBACK_NOTICE, FEEDBACK_QUESTIONS, FEEDBACK_REASONS, FEEDBACK_TYPES, FEEDBACK_VERSION } from '../../../config/clientFeedbackSchema';
+import { FEEDBACK_QUESTIONS, FEEDBACK_REASONS, FEEDBACK_TYPES, FEEDBACK_VERSION } from '../../../config/clientFeedbackSchema';
 
 export const FEEDBACK_STAFF = ['managing_director', 'managing_partner', 'executive_managing_partner', 'senior_partner', 'partner', 'executive_partner', 'associate_partner', 'executive_associate_partner', 'executive_assistant', 'senior_executive_assistant', 'associate', 'senior_associate', 'trainee_associate', 'originating_attorney'];
 export const FEEDBACK_MANAGERS = ['managing_director', 'managing_partner', 'executive_managing_partner'];
@@ -65,12 +65,22 @@ export const authorizedFeedback = async (recordId: unknown, req: AuthRequest, se
   return link || fail(404, 'Feedback invitation not found.');
 };
 export const feedbackSettings = async (): Promise<any> => {
-  return await Settings.findOne({ key: 'feedback' }).lean() || { notificationEmail: 'hirwabertrand10@gmail.com', defaultExpiryDays: 14, lowRatingThreshold: 2 };
+  const settings = await Settings.findOne({ key: 'feedback' }).lean();
+  if (!settings) return { notificationEmail: FEEDBACK_INBOX, defaultExpiryDays: 14, lowRatingThreshold: 2 };
+  if (wasFeedbackTestInbox(settings.notificationEmail)) {
+    // Migrate only the retired address. Preserve a coordinator's concurrent update.
+    const updated = await Settings.findOneAndUpdate(
+      { _id: settings._id, notificationEmail: settings.notificationEmail },
+      { $set: { notificationEmail: FEEDBACK_INBOX } },
+      { returnDocument: 'after' },
+    ).lean();
+    return updated || feedbackSettings();
+  }
+  return { ...settings, notificationEmail: settings.notificationEmail || FEEDBACK_INBOX };
 };
 export const feedbackConfiguration = async (req: AuthRequest) => ({
-  testInbox: feedbackTestMode() ? feedbackRecipient('') : '',
   settings: await feedbackSettings(), canConfigure: canConfigureFeedback(req), canViewAll: canConfigureFeedback(req),
-  types: FEEDBACK_TYPES, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS, notice: FEEDBACK_NOTICE,
+  types: FEEDBACK_TYPES, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS,
   email: getEmailConfiguration(),
 });
 export const updateFeedbackSettings = async (body: any, req: AuthRequest) => {
@@ -78,6 +88,7 @@ export const updateFeedbackSettings = async (body: any, req: AuthRequest) => {
   const notificationEmail = text(body.notificationEmail, 254).toLowerCase();
   const defaultExpiryDays = Number(body.defaultExpiryDays), lowRatingThreshold = Number(body.lowRatingThreshold);
   if (!validEmail(notificationEmail)) fail(400, 'Enter a valid receiving email address.');
+  if (wasFeedbackTestInbox(notificationEmail)) fail(400, 'The feedback test inbox has been retired. Enter a firm email address.');
   if (!Number.isInteger(defaultExpiryDays) || defaultExpiryDays < 1 || defaultExpiryDays > 30) fail(400, 'Link validity must be between 1 and 30 days.');
   if (!Number.isInteger(lowRatingThreshold) || lowRatingThreshold < 1 || lowRatingThreshold > 4) fail(400, 'The low-rating threshold must be between 1 and 4.');
   const milestoneRules = await validateRules(body.milestoneRules, (await feedbackSettings()).milestoneRules || []);
@@ -161,7 +172,6 @@ export const changeFeedbackLink = async (recordId: unknown, action: string, body
 const invitationEmail = (link: any, url: string, message: string) => brandedEmail({
   title: 'How was your experience?', eyebrow: 'CLIENT EXPERIENCE', preheader: 'Your perspective helps us improve our service.',
   bodyHtml: emailParagraph(`Dear ${link.clientName},`) + emailParagraph(message || 'Thank you for engaging with Colin & Colin. We would appreciate a few minutes of your time to share your experience.') + emailAction('Share your feedback', url) + emailParagraph(`This private invitation is available until ${emailDate(link.expiresAt)}. No account is required.`),
-  note: FEEDBACK_NOTICE,
 });
 export const sendFeedbackInvitation = async (recordId: unknown, body: any, req: AuthRequest) => {
   const link = await authorizedFeedback(recordId, req);
@@ -174,7 +184,7 @@ export const sendFeedbackInvitation = async (recordId: unknown, body: any, req: 
   const claim = randomUUID(), version = link.tokenVersion;
   const claimed = await RequestModel.findOneAndUpdate({ _id: link._id, tokenVersion: version, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() }, $or: [{ emailStatus: { $ne: 'Sending' } }, { emailLeaseUntil: { $lte: new Date() } }] }, { $set: { emailStatus: 'Sending', emailClaim: claim, emailLeaseUntil: new Date(Date.now() + 120000) } }, { returnDocument: 'after' });
   if (!claimed) fail(409, 'This invitation changed or an email is already being sent.');
-  const result = await sendEmailResend([feedbackRecipient(link.clientEmail)], subject, invitationEmail(link, urlFor(token), message), { idempotencyKey: `feedback/${link._id}/${version}/${link.resendCount || 0}` });
+  const result = await sendEmailResend([link.clientEmail], subject, invitationEmail(link, urlFor(token), message), { idempotencyKey: `feedback/${link._id}/${version}/${link.resendCount || 0}` });
   const updated = await RequestModel.findOneAndUpdate({ _id: link._id, emailClaim: claim }, {
     $set: { emailStatus: result.ok ? 'Sent' : 'Failed', emailError: result.ok ? '' : result.error, ...(result.ok ? { sentAt: new Date(), lastResentAt: new Date() } : {}) },
     $unset: { emailClaim: 1, emailLeaseUntil: 1 }, ...(result.ok ? { $inc: { resendCount: 1 } } : {}),
@@ -191,9 +201,9 @@ const publicLink = async (token: string, session: mongoose.ClientSession | null 
 };
 export const publicFeedbackDetails = async (token: string) => {
   const link = await publicLink(token);
-  if (link.completedAt) return { submitted: true, reference: link.requestNumber, submittedAt: link.completedAt };
+  if (link.completedAt) return { submitted: true, submittedAt: link.completedAt };
   if (!link.openedAt) await RequestModel.updateOne({ _id: link._id, openedAt: { $exists: false }, tokenVersion: link.tokenVersion, completedAt: { $exists: false } }, { $set: { openedAt: new Date() }, $push: { activity: event('Form opened', 'Client') } });
-  return { reference: link.requestNumber, clientName: link.clientName, feedbackType: link.feedbackType, introduction: link.introduction, expiresAt: link.expiresAt, version: link.nativeVersion, notice: FEEDBACK_NOTICE, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS, draft: link.draft || {}, draftRevision: link.draftRevision || 0, draftSavedAt: link.draftSavedAt };
+  return { clientName: link.clientName, feedbackType: link.feedbackType, introduction: link.introduction, expiresAt: link.expiresAt, version: link.nativeVersion, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS, draft: link.draft || {}, draftRevision: link.draftRevision || 0, draftSavedAt: link.draftSavedAt };
 };
 const answers = (body: any, link: any, complete: boolean) => {
   const lost = link.feedbackType === 'LOST_PROSPECT_FEEDBACK';
@@ -240,19 +250,24 @@ const queueResponseEmails = async (link: any, response: any, settings: any, sess
       + (response.overallRating ? emailParagraph(`Overall rating: ${response.overallRating} / 5`) : emailParagraph(`Reason: ${response.primaryReasonCategory} — ${response.primaryReasonDetail}`))
       + (response.wouldRecommend != null ? emailParagraph(`Would recommend: ${answerLabel(response.wouldRecommend)}. Would instruct again: ${answerLabel(response.wouldInstructAgain)}.`) : '')
       + (response.comments ? emailParagraph(response.comments) : '') + emailAction('Review feedback', reviewUrl), note: 'Client feedback is confidential. Review and record follow-up in the Client Experience workspace.' });
-  const receipt = brandedEmail({ title: 'Thank you for your feedback', eyebrow: 'FEEDBACK RECEIVED', preheader: `Your feedback has been received. Reference: ${link.requestNumber}.`, bodyHtml: emailParagraph(`Dear ${link.clientName},`) + emailParagraph(`Thank you for sharing your experience. Your feedback has been received and will be reviewed by our team. Reference: ${link.requestNumber}.`) });
-  const messages = [{ kind: 'summary', to: feedbackRecipient(settings.notificationEmail), subject: `Feedback received: ${link.clientName} · ${link.requestNumber}`, html: summary }, ...(link.clientEmail ? [{ kind: 'receipt', to: feedbackRecipient(link.clientEmail), subject: `Thank you for your feedback · ${link.requestNumber}`, html: receipt }] : [])];
-  await EmailDelivery.create(messages.map(message => ({ key: `feedback:${link._id}:${message.kind}:${message.to}`, feedbackRequestId: link._id, category: 'clientExperience', to: message.to, subject: message.subject, html: message.html, status: 'pending', nextAttemptAt: new Date() })), { session, ordered: true });
+  const receipt = brandedEmail({
+    title: 'Thank you for your feedback', eyebrow: 'FEEDBACK RECEIVED', preheader: 'Your feedback has been received.',
+    bodyHtml: emailParagraph(`Dear ${link.clientName},`) + emailParagraph('Thank you for sharing your experience. Your feedback has been received and will be reviewed by our team.'),
+  });
+  const messages = [
+    { kind: 'summary', to: settings.notificationEmail, subject: `Feedback received: ${link.clientName} · ${link.requestNumber}`, html: summary },
+    ...(link.clientEmail ? [{ kind: 'receipt', to: link.clientEmail, subject: 'Thank you for your feedback', html: receipt }] : []),
+  ];
+  await EmailDelivery.create(messages.map(message => ({ key: `feedback:live:${link._id}:${message.kind}:${message.to}`, feedbackRequestId: link._id, category: 'clientExperience', to: message.to, subject: message.subject, html: message.html, status: 'pending', nextAttemptAt: new Date() })), { session, ordered: true });
 };
 export const submitFeedback = async (token: string, body: any) => {
-  if (body.acknowledged !== true) fail(400, 'Please confirm that you have read the feedback notice.');
   const settings = await feedbackSettings();
   const session = await mongoose.startSession();
   let result: any;
   try {
     await session.withTransaction(async () => {
       const link = await publicLink(token, session);
-      if (link.completedAt) { result = { reference: link.requestNumber, submittedAt: link.completedAt, alreadySubmitted: true }; return; }
+      if (link.completedAt) { result = { submittedAt: link.completedAt, alreadySubmitted: true }; return; }
       if (body.version !== link.nativeVersion) fail(409, 'The questionnaire has changed. Reload this page before submitting.');
       const data = answers(body.answers || {}, link, true);
       const redFlag = data.overallRating <= 2 || data.wouldRecommend === false;
@@ -269,7 +284,7 @@ export const submitFeedback = async (token: string, body: any) => {
       await queueResponseEmails(link, response, settings, session);
       await createNotification({ type: 'CLIENT_FEEDBACK_RECEIVED', title: `Feedback received: ${link.clientName}`, message: `${link.requestNumber}${needsFollowUp ? ' · Follow-up required' : ''}`, severity: needsFollowUp ? 'warning' : 'info', audienceUserIds: [...new Set([link.createdBy, link.reviewerId].filter(Boolean).map(String))], audienceRoles: COORDINATORS, link: `/client-experience?tab=responses&response=${response._id}`, dedupeKey: `feedback:received:${link._id}` }, { session, deferEmailQueue: true });
       await audit(null, link, 'Client feedback submitted', session);
-      result = { reference: link.requestNumber, submittedAt: response.submittedAt };
+      result = { submittedAt: response.submittedAt };
     });
   } finally { await session.endSession(); }
   return result;

@@ -26,4 +26,3 @@ export const FEEDBACK_REASONS = [
   { category: 'Service Experience', options: ['Response time was too slow', 'Communication was not satisfactory', 'Follow-up was insufficient', 'I was not confident the firm was the right fit for my matter'] },
   { category: 'Other', options: ['Prefer not to say', 'Other'] },
 ] as const;
-export const FEEDBACK_NOTICE = 'Your feedback is shared with our client experience team to improve our service and address any concerns. Your responses are linked to this invitation and are not anonymous.';

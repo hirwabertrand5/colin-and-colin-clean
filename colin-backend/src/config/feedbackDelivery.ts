@@ -1,4 +1,5 @@
-// Sending to clients is an explicit deployment decision, independent of intake.
-export const feedbackTestInbox = 'hirwabertrand10@gmail.com';
-export const feedbackTestMode = () => process.env.CLIENT_EXPERIENCE_LIVE !== 'true';
-export const feedbackRecipient = (address: string) => feedbackTestMode() ? feedbackTestInbox : address;
+export const FEEDBACK_INBOX = 'info@colinandcolin.com';
+
+// Only used to retire settings and queued deliveries from the test rollout.
+export const wasFeedbackTestInbox = (address?: string) =>
+  address?.trim().toLowerCase() === 'hirwabertrand10@gmail.com';

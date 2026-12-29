@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Check, CheckCircle2, ChevronRight, Loader2, LockKeyhole, MessageSquare, RefreshCw, Star } from 'lucide-react';
+import { Check, CheckCircle2, ChevronRight, Loader2, MessageSquare, RefreshCw, Star } from 'lucide-react';
 import { FeedbackAnswers, PublicFeedback, SATISFACTION, answerLabel, EXPERIENCE_VERSION, FEEDBACK_QUESTIONS, FEEDBACK_REASONS, feedbackRequest } from '../../services/feedbackPortalService';
 import usePageTitle from '../../hooks/usePageTitle';
 import logo from '../../assets/logo-colin-dark-mode.png';
@@ -14,9 +14,8 @@ export default function PublicClientFeedbackForm() {
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [acknowledged, setAcknowledged] = useState(false);
   const [savedAt, setSavedAt] = useState('');
-  const [result, setResult] = useState<{ reference: string } | null>(null);
+  const submitted = form?.submitted;
   const revision = useRef(0), saving = useRef(false), submitting = useRef(false), dirty = useRef(false);
   const latestAnswers = useRef<FeedbackAnswers>({});
   const loadVersion = useRef(0);
@@ -28,10 +27,8 @@ export default function PublicClientFeedbackForm() {
     try {
       const data = await feedbackRequest<PublicFeedback>('/public/form', 'POST', {}, token);
       if (request !== loadVersion.current) return;
-      setResult(null);
       setForm(data);
-      if (data.submitted) setResult({ reference: data.reference });
-      else { setAnswers(data.draft); latestAnswers.current = data.draft; revision.current = data.draftRevision; setSavedAt(data.draftSavedAt || ''); dirty.current = false; }
+      if (!data.submitted) { setAnswers(data.draft); latestAnswers.current = data.draft; revision.current = data.draftRevision; setSavedAt(data.draftSavedAt || ''); dirty.current = false; }
     } catch (reason: any) { if (request === loadVersion.current) setError(reason.message); }
     finally { if (request === loadVersion.current) setLoading(false); }
   };
@@ -42,7 +39,7 @@ export default function PublicClientFeedbackForm() {
     latestAnswers.current = next; dirty.current = true; setAnswers(next); setDraftError('');
   };
   const saveDraft = async () => {
-    if (!form || result || !dirty.current || saving.current || submitting.current) return;
+    if (!form || submitted || !dirty.current || saving.current || submitting.current) return;
     saving.current = true;
     const snapshot = latestAnswers.current;
     const request = loadVersion.current;
@@ -55,22 +52,22 @@ export default function PublicClientFeedbackForm() {
     finally { saving.current = false; if (request === loadVersion.current && latestAnswers.current !== snapshot && dirty.current) setTimeout(() => void saveDraft(), 200); }
   };
   useEffect(() => {
-    if (!form || result) return;
+    if (!form || submitted) return;
     const timer = setTimeout(() => void saveDraft(), 1200);
     return () => clearTimeout(timer);
-  }, [answers, form, result]);
+  }, [answers, form, submitted]);
   useEffect(() => {
-    const protect = (event: BeforeUnloadEvent) => { if (dirty.current && !submitting.current && !result) { event.preventDefault(); event.returnValue = ''; } };
+    const protect = (event: BeforeUnloadEvent) => { if (dirty.current && !submitting.current && !submitted) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', protect);
     return () => window.removeEventListener('beforeunload', protect);
-  }, [result]);
+  }, [submitted]);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!form || submitting.current) return;
     submitting.current = true; setBusy(true); setError('');
     try {
-      const data = await feedbackRequest<{ reference: string }>('/public/submit', 'POST', { version: form.version, answers: latestAnswers.current, acknowledged }, token);
-      dirty.current = false; setResult(data);
+      await feedbackRequest('/public/submit', 'POST', { version: form.version, answers: latestAnswers.current }, token);
+      dirty.current = false; setForm({ ...form, submitted: true });
     } catch (reason: any) { setError(reason.message); }
     finally { submitting.current = false; setBusy(false); }
   };
@@ -82,7 +79,7 @@ export default function PublicClientFeedbackForm() {
     <header className="cx-public-brand"><img src={logo} alt="Colin & Colin Legal Solutions" /><span>Client feedback</span></header>
     <div className="cx-public-layout">
       <section className="cx-public-card" aria-busy={loading || busy}>
-        {loading ? <div className="cx-empty" role="status"><Loader2 className="cx-spin" />Loading feedback form…</div> : result ? <div className="cx-thank-you"><span><CheckCircle2 size={38} /></span><h1>Thank you for sharing.</h1><p>Your feedback has been received.</p><div className="cx-reference"><small>Reference</small><strong>{result.reference}</strong></div></div> : !form ? <div className="cx-empty"><MessageSquare size={32} /><h1>We couldn’t open this invitation</h1><div ref={errorRef} tabIndex={-1} role="alert" className="cx-error">{error}</div><button className="cx-button secondary" onClick={() => void load()}><RefreshCw size={15} />Try again</button></div> : <form onSubmit={submit}>
+        {loading ? <div className="cx-empty" role="status"><Loader2 className="cx-spin" />Loading feedback form…</div> : submitted ? <div className="cx-thank-you"><span><CheckCircle2 size={38} /></span><h1>Thank you for sharing.</h1><p>Your feedback has been received.</p></div> : !form ? <div className="cx-empty"><MessageSquare size={32} /><h1>We couldn’t open this invitation</h1><div ref={errorRef} tabIndex={-1} role="alert" className="cx-error">{error}</div><button className="cx-button secondary" onClick={() => void load()}><RefreshCw size={15} />Try again</button></div> : <form onSubmit={submit}>
           <div className="cx-public-form-heading"><h1>{lost ? 'Help us understand your decision.' : mid ? 'Mid-matter feedback' : completion ? 'Matter completion feedback' : 'How was your experience?'}</h1><p>{form.clientName}</p>{form.introduction && <p>{form.introduction}</p>}</div>
           {modern && lost ? <div className="cx-field">
             <label htmlFor="cx-reason">What is the primary reason you did not proceed with us? <span>*</span></label>
@@ -119,7 +116,6 @@ export default function PublicClientFeedbackForm() {
             {(['wouldRecommend', 'wouldInstructAgain'] as const).map((key, index) => <fieldset key={key} className="cx-question" disabled={busy}><legend>{FEEDBACK_QUESTIONS[index + 1].label} <span>*</span></legend><div className="cx-choices">{[true, false].map(value => <label key={String(value)} className={answers[key] === value ? 'selected' : ''}><input required type="radio" name={key} checked={answers[key] === value} onChange={() => update({ [key]: value })} /><span>{value ? 'Yes' : 'No'}</span>{answers[key] === value && <Check size={16} />}</label>)}</div></fieldset>)}
           </>}
           <div className="cx-field"><label htmlFor="cx-comments">{mid || completion ? 'Comments' : FEEDBACK_QUESTIONS[3].label} <small>Optional</small></label><textarea id="cx-comments" rows={4} maxLength={5000} disabled={busy} value={answers.comments || ''} onChange={event => update({ comments: event.target.value })} /></div>
-          <div className="cx-public-notice"><LockKeyhole size={17} /><p>{form.notice}</p></div><label className="cx-check"><input type="checkbox" required checked={acknowledged} disabled={busy} onChange={event => setAcknowledged(event.target.checked)} /><span>I have read the feedback notice.</span></label>
           {error && <div className="cx-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</div>}
           {draftError && <div className="cx-warning" role="status">{draftError} <button type="button" onClick={() => void saveDraft()}>Retry saving</button></div>}
           <footer className="cx-public-submit"><span role="status">{savedAt && !draftError && !dirty.current ? <><Check size={14} />Progress saved</> : null}</span><button type="submit" className="cx-button" disabled={busy} aria-busy={busy}>{busy ? <Loader2 size={16} className="cx-spin" /> : <MessageSquare size={16} />}{busy ? 'Submitting…' : 'Submit feedback'}{!busy && <ChevronRight size={16} />}</button></footer>

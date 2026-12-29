@@ -1,8 +1,9 @@
 import mongoose, { Schema } from 'mongoose';
+import { FEEDBACK_INBOX } from '../../config/feedbackDelivery';
 
 const schema = new Schema({
   key: { type: String, unique: true, default: 'feedback' },
-  notificationEmail: { type: String, default: 'hirwabertrand10@gmail.com' },
+  notificationEmail: { type: String, default: FEEDBACK_INBOX },
   defaultExpiryDays: { type: Number, default: 14 },
   lowRatingThreshold: { type: Number, default: 2 },
   quarterly: { type: Boolean, default: true },

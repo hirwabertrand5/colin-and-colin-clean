@@ -1,4 +1,3 @@
-import { feedbackRecipient } from '../../../config/feedbackDelivery';
 import crypto from 'crypto';
 import type { IFeedbackRequest } from '../../../models/clientExperience/feedbackRequestModel';
 import FeedbackRequest from '../../../models/clientExperience/feedbackRequestModel';
@@ -22,7 +21,7 @@ const buildRequestNumber = () => {
   return `FR-${stamp}-${suffix}`;
 };
 
-const buildEmailHtml = (payload: { clientName?: string; surveyUrl: string; requestNumber: string }) => {
+const buildEmailHtml = (payload: { clientName?: string; surveyUrl: string }) => {
   const clientName = payload.clientName || 'Client';
   const escapedName = clientName.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `
@@ -32,7 +31,6 @@ const buildEmailHtml = (payload: { clientName?: string; surveyUrl: string; reque
       <p>We continuously strive to improve our legal services and would appreciate your feedback.</p>
       <p>Please complete the short survey below.</p>
       <p><a href="${payload.surveyUrl}" style="display: inline-block; background:#0f172a; color:#fff; padding:12px 20px; border-radius:999px; text-decoration:none;">Complete Feedback Survey</a></p>
-      <p><strong>Request:</strong> ${payload.requestNumber}</p>
       <p>Estimated completion time: less than two minutes.</p>
       <p>Thank you,<br/>Client Experience Team</p>
     </div>
@@ -90,8 +88,8 @@ export const feedbackDeliveryService = {
 
     await FeedbackRequest.findByIdAndUpdate(requestDoc._id, { status: 'Sending', googleFormUrl: surveyUrl });
 
-    const emailHtml = buildEmailHtml({ clientName: requestPayload.clientEmail, surveyUrl, requestNumber });
-    const emailResult = await sendEmailResend([feedbackRecipient(requestPayload.clientEmail)], 'We Value Your Feedback', emailHtml);
+    const emailHtml = buildEmailHtml({ clientName: requestPayload.clientEmail, surveyUrl });
+    const emailResult = await sendEmailResend([requestPayload.clientEmail], 'We Value Your Feedback', emailHtml);
 
     if (!emailResult.ok) {
       await FeedbackRequest.findByIdAndUpdate(requestDoc._id, { status: 'Email Failed' });
@@ -144,7 +142,7 @@ export const feedbackDeliveryService = {
       throw new Error('The selected feedback template does not have a survey configuration.');
     }
 
-    const emailResult = await sendEmailResend([feedbackRecipient(request.clientEmail || '')], 'We Value Your Feedback', buildEmailHtml({ clientName: request.clientEmail || 'Client', surveyUrl, requestNumber: request.requestNumber }));
+    const emailResult = await sendEmailResend([request.clientEmail || ''], 'We Value Your Feedback', buildEmailHtml({ clientName: request.clientEmail || 'Client', surveyUrl }));
     if (!emailResult.ok) {
       throw new Error(emailResult.error || 'The email could not be delivered.');
     }

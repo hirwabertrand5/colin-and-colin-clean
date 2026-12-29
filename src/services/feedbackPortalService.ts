@@ -34,9 +34,8 @@ export interface Loss {
     submittedBy: string; decidedBy?: string; decisionNote?: string; history: Array<{ actor: string; action: string; at: string; note?: string }> };
 }
 export interface FeedbackConfiguration {
-  testInbox?: string;
   settings: { notificationEmail: string; defaultExpiryDays: number; lowRatingThreshold: number; quarterly?: boolean; reminders?: boolean; milestoneRules?: MilestoneRule[] };
-  canConfigure: boolean; canViewAll: boolean; notice: string; email: { configured: boolean; message: string };
+  canConfigure: boolean; canViewAll: boolean; email: { configured: boolean; message: string };
 }
 export interface FeedbackOptions {
   matters: Array<{ _id: string; caseNo: string; clientName: string; clientEmail?: string; status: string }>;
@@ -45,8 +44,8 @@ export interface FeedbackOptions {
 }
 export interface GeneratedFeedback { link: FeedbackInvitation; token: string; url: string }
 export interface PublicFeedback {
-  submitted?: boolean; reference: string; submittedAt?: string; clientName: string; feedbackType: string;
-  introduction: string; notice: string; expiresAt: string; version: string; draft: FeedbackAnswers;
+  submitted?: boolean; submittedAt?: string; clientName: string; feedbackType: string;
+  introduction: string; expiresAt: string; version: string; draft: FeedbackAnswers;
   draftRevision: number; draftSavedAt?: string;
 }
 
