@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, ShieldCheck } from 'lucide-react';
+import { Eye, Pencil, Plus, Trash2, ShieldCheck } from 'lucide-react';
+import { ExperienceTable } from './ExperienceTable';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog';
 import { feedbackRequest, FeedbackConfiguration, FeedbackWorkspace, Loss, LOSS_CATEGORIES, MILESTONES, MilestoneRule } from '../../services/feedbackPortalService';
 
@@ -45,6 +46,13 @@ export const lossReason = (loss: Loss, data: FeedbackWorkspace) => {
   const links = new Set(data.links.filter(l => l.prospectId === loss._id && l.feedbackType === 'LOST_PROSPECT_FEEDBACK').map(l => l._id));
   return data.responses.find(r => links.has(r.feedbackRequestId));
 };
+function assessmentAction(loss: Loss) {
+  if (loss.canEdit && loss.lossReviewStatus === 'Pending assessment') return 'Assess';
+  if (loss.canEdit && loss.lossReviewStatus === 'Returned') return 'Revise';
+  if (loss.canApprove && loss.lossReviewStatus === 'Awaiting approval') return 'Review';
+  return 'View';
+}
+
 export function Assessments({ losses, data, refresh }: { losses: Loss[]; data: FeedbackWorkspace; refresh: () => Promise<void> }) {
   const [selected, select] = useState<Loss>();
   const [status, filter] = useState('Pending');
@@ -56,10 +64,23 @@ export function Assessments({ losses, data, refresh }: { losses: Loss[]; data: F
     <div className="cx-filters"><label><input type="search" aria-label="Search assessments" placeholder="Search prospect or team member" value={query} onChange={e => search(e.target.value)} /></label>
       <select aria-label="Assessment status" value={status} onChange={e => filter(e.target.value)}>{['Pending', 'Pending assessment', 'Awaiting approval', 'Returned', 'Approved', 'All'].map(s => <option key={s} value={s}>{s === 'Pending' ? 'All pending' : s}</option>)}</select></div>
     {!rows.length ? <div className="cx-empty"><ShieldCheck /><h3>No matching assessments</h3></div> :
-      <div className="cx-table-scroll"><table className="cx-table"><thead><tr><th>Prospect</th><th>Responsible team</th><th>Client reason</th><th>Internal assessment</th><th>Status</th></tr></thead>
-      <tbody>{rows.map(l => <tr key={l._id}><td><button className="cx-record-button" onClick={() => select(l)}>{l.clientName}</button><small>{l.prospectNo}</small></td>
-        <td>{l.partner}<small>{l.associate}</small></td><td>{lossReason(l, data)?.primaryReasonDetail || 'No reply'}</td><td>{l.review?.category || 'Pending'}</td>
-        <td><button className="cx-text-button" onClick={() => select(l)}>{l.lossReviewStatus}</button></td></tr>)}</tbody></table></div>}
+      <ExperienceTable label="Internal Assessments" rows={rows}
+        headings={['Prospect', 'Responsible team', 'Client reason', 'Internal assessment', 'Status']}
+        actions={loss => {
+          const action = assessmentAction(loss);
+          const Icon = action === 'Review' ? ShieldCheck : action === 'View' ? Eye : Pencil;
+          return <button type="button" className="cx-row-button" onClick={() => select(loss)}>
+            <Icon size={15} aria-hidden="true" />{action}
+          </button>;
+        }}>
+        {loss => <>
+          <td><button type="button" className="cx-record-button" onClick={() => select(loss)}>{loss.clientName}</button><small>{loss.prospectNo}</small></td>
+          <td>{loss.partner}<small>{loss.associate}</small></td>
+          <td>{lossReason(loss, data)?.primaryReasonDetail || 'No reply'}</td>
+          <td>{loss.review?.category || 'Pending'}</td>
+          <td><span className={`cx-badge ${loss.lossReviewStatus === 'Approved' ? 'success' : loss.lossReviewStatus === 'Returned' ? 'danger' : 'warning'}`}>{loss.lossReviewStatus}</span></td>
+        </>}
+      </ExperienceTable>}
     {selected && <LossDialog loss={selected} data={data} close={() => select(undefined)} refresh={refresh} />}
   </div>;
 }
@@ -68,8 +89,9 @@ function LossDialog({ loss, data, close, refresh }: { loss: Loss; data: Feedback
   const review = loss.review;
   const client = lossReason(loss, data);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const editable = loss.canEdit && ['Pending assessment', 'Returned'].includes(loss.lossReviewStatus);
-  const deciding = loss.canApprove && loss.lossReviewStatus === 'Awaiting approval';
+  const mode = assessmentAction(loss);
+  const editable = mode === 'Assess' || mode === 'Revise';
+  const deciding = mode === 'Review';
   const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy) return;

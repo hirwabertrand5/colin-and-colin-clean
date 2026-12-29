@@ -4,7 +4,7 @@ export { EXPERIENCE_VERSION, SATISFACTION, LOSS_CATEGORIES, MILESTONES, answerLa
 
 export interface FeedbackInvitation {
   _id: string; requestNumber: string; clientName: string; clientEmail: string; feedbackType: string;
-  triggerReason?: string; sharedAt?: string; nativeVersion?: string;
+  triggerReason?: string; sharedAt?: string; nativeVersion?: string; tokenVersion?: number;
   partner?: string; associate?: string; matterType?: string;
   matterId?: string; prospectId?: string; matterLabel?: string; reviewerId?: string; createdBy?: string;
   introduction: string; expiresAt: string; createdAt: string; sentAt?: string; openedAt?: string; completedAt?: string;

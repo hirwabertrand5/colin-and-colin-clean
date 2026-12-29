@@ -289,6 +289,16 @@ async function main() {
         const page = await context.newPage();
         page.on('pageerror', error => { console.error('Workspace error', error.message); errors.push(error.message); });
         page.on('response', response => { if (response.status() >= 400) console.error('Browser request failed', new URL(response.url()).pathname, response.status()); });
+        const checkTable = async (name: string, first = 1) => {
+          const table = page.getByRole('table', { name, exact: true });
+          await table.locator('tbody tr').first().waitFor();
+          const headings = await table.getByRole('columnheader').allTextContents();
+          assert.equal(headings[0], 'No.');
+          assert.equal(headings.at(-1), 'Actions');
+          const numbers = await table.locator('tbody tr td:first-child').allTextContents();
+          assert.deepEqual(numbers, numbers.map((_, index) => String(first + index)));
+          assert.equal(await table.locator('tbody tr td:last-child').filter({ has: page.getByRole('button') }).count(), numbers.length);
+        };
         await page.goto(base + '/matters/closed');
         const search = page.getByPlaceholder('Search by matter, prospect number, name or status...');
         await search.fill(prospect.prospectNo);
@@ -299,6 +309,10 @@ async function main() {
         await pending.getByText('Pending assessment', { exact: true }).waitFor();
         await pending.getByRole('link', { name: /Assessment/ }).click();
         await page.getByRole('button', { name: 'Pending Prospect Sample', exact: true }).waitFor();
+        await checkTable('Internal Assessments');
+        await page.getByRole('button', { name: 'Assess', exact: true }).click();
+        await page.getByRole('button', { name: 'Submit for approval', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
         assert.equal(new URL(page.url()).searchParams.get('prospectId'), String(pendingProspect._id));
         pass('Browser: search Closed Matters by prospect number and open the matching assessment');
         await page.goto(`${base}/client-experience?tab=links`);
@@ -313,6 +327,18 @@ async function main() {
         await dialog.getByRole('button', { name: 'Send via email', exact: true }).click();
         await dialog.getByRole('button', { name: 'Send reminder', exact: true }).waitFor();
         await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+        await checkTable('Feedback Links');
+        const invitation = page.locator('.cx-table tbody tr').filter({ hasText: 'Browser Feedback Client' });
+        await invitation.getByRole('button', { name: 'Copy link' }).waitFor();
+        await invitation.getByRole('button', { name: 'Remind' }).click();
+        await dialog.getByRole('button', { name: 'Send reminder' }).waitFor();
+        await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+        await page.getByRole('button', { name: 'Next', exact: true }).click();
+        await checkTable('Feedback Links', 11);
+        await page.getByRole('searchbox', { name: 'Search feedback' }).fill('Browser Feedback Client');
+        await invitation.waitFor();
+        await checkTable('Feedback Links');
+        await page.getByRole('searchbox', { name: 'Search feedback' }).clear();
         await page.screenshot({ path: path.join(os.tmpdir(), 'client-experience-workspace.png'), fullPage: true });
         const clientContext = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }); await setupRoutes(clientContext);
         const client = await clientContext.newPage(); client.on('pageerror', error => errors.push(error.message));
@@ -334,7 +360,9 @@ async function main() {
         await client.reload(); await client.getByRole('heading', { name: 'Thank you for sharing.', exact: true }).waitFor();
         await page.getByRole('button', { name: 'Refresh client experience', exact: true }).click();
         await page.locator('.cx-tabs').getByRole('button', { name: /^Responses/ }).click();
-        await page.getByRole('button', { name: 'Browser Feedback Client', exact: true }).click();
+        await checkTable('Responses');
+        const responseRow = page.locator('.cx-table tbody tr').filter({ hasText: 'Browser Feedback Client' });
+        await responseRow.getByRole('button', { name: 'Review', exact: true }).click();
         await dialog.getByRole('heading', { name: 'Browser Feedback Client', exact: true }).waitFor();
         assert.equal(await dialog.locator('dd').first().textContent(), 'No');
         await dialog.getByLabel('Review notes').fill('Contact client about update frequency.');
@@ -345,6 +373,16 @@ async function main() {
         await dialog.getByRole('button', { name: 'Download PDF', exact: true }).click();
         assert.match((await downloadPromise).suggestedFilename(), /_feedback\.pdf$/);
         await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+        await page.locator('.cx-tabs').getByRole('button', { name: 'Overview' }).click();
+        await checkTable('Recent feedback');
+        const rowPdf = page.waitForEvent('download');
+        await responseRow.getByRole('button', { name: 'Download PDF' }).click();
+        assert.match((await rowPdf).suggestedFilename(), /_feedback\.pdf$/);
+        await page.locator('.cx-tabs').getByRole('button', { name: 'Follow-Up Actions' }).click();
+        await checkTable('Follow-Up Actions');
+        await responseRow.getByRole('button', { name: 'Follow up', exact: true }).click();
+        await dialog.getByLabel('Action status').waitFor();
+        await page.keyboard.press('Escape');
         await page.getByRole('button', { name: 'Settings', exact: true }).click();
         assert.equal(await dialog.getByLabel('Feedback receiving email').inputValue(), 'hirwabertrand10@gmail.com');
         await page.keyboard.press('Escape');
@@ -381,6 +419,8 @@ async function main() {
         await page.keyboard.press('Escape');
         await page.locator('.cx-tabs').getByRole('button', { name: /^Red Flags/ }).click();
         await page.locator('.cx-table .cx-overdue').first().waitFor();
+        await checkTable('Red Flags');
+        pass('Browser: numbered rows and contextual actions across all six tables, pagination, search and direct PDF downloads');
         await page.locator('.cx-tabs').getByRole('button', { name: 'Analytics' }).click();
         for (const format of ['PDF', 'Excel']) {
           const download = page.waitForEvent('download');

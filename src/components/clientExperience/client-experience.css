@@ -44,7 +44,6 @@
 .cx-filters select { font-size:11px; border:1px solid var(--cx-line); border-radius:6px; background:var(--cx-paper); color:var(--cx-ink); padding:8px; }
 .cx-table-scroll { overflow-x:auto; }
 .cx-table { border-collapse:collapse; width:100%; min-width:740px; text-align:left; font-size:14px; }
-.cx-links-table { min-width:1000px; }
 .cx-table th { background:var(--cx-soft); color:var(--cx-muted); font-size:12px; font-weight:500; padding:13px 16px; white-space:nowrap; }
 .cx-table td { padding:18px 16px; border-top:1px solid var(--cx-line); vertical-align:middle; line-height:1.6; }
 .cx-table tr:hover td { background:var(--cx-soft); }
@@ -58,7 +57,17 @@
 .cx-rating-value { display:inline-flex; align-items:center; gap:5px; font-size:15px; font-weight:600; }
 .cx-rating-value svg { color:var(--cx-accent); }
 .cx-rating-value>small { margin:0!important; font-size:10px!important; font-weight:400; }
-.cx-row-actions { display:flex; flex-wrap:wrap; gap:5px 12px; min-width:190px; }
+.cx-table .cx-number { width:1%; padding-right:4px; text-align:center; white-space:nowrap; color:var(--cx-muted); font-variant-numeric:tabular-nums; }
+.cx-table td.cx-number { font-size:13px; }
+.cx-table .cx-actions-column { width:1%; text-align:right; white-space:nowrap; }
+.cx-row-actions { display:flex; align-items:center; justify-content:flex-end; gap:5px; }
+.cx-row-button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:32px; min-height:32px; padding:5px 10px; border:1px solid var(--cx-line); border-radius:6px; color:var(--cx-ink); background:var(--cx-paper); font-size:13px; font-weight:500; line-height:1.4; }
+.cx-row-button[aria-label] { padding:5px; color:var(--cx-muted); }
+.cx-row-button:hover:not(:disabled), .cx-row-button:focus-visible { color:var(--cx-accent); border-color:currentColor; }
+.cx-row-button.danger:hover:not(:disabled), .cx-row-button.danger:focus-visible { color:#dc2626; }
+.dark .cx-row-button.danger:hover:not(:disabled), .dark .cx-row-button.danger:focus-visible { color:#fca5a5; }
+.cx-table .cx-record-button { overflow-wrap:anywhere; min-width:110px; }
+@media (pointer:coarse) { .cx-row-button { min-width:40px; min-height:40px; } }
 .cx-overdue { color:#b4534c!important; }
 .cx-pagination { display:flex; align-items:center; justify-content:space-between; gap:12px; border-top:1px solid var(--cx-line); padding:15px 20px; color:var(--cx-muted); font-size:11px; }
 .cx-pagination>div { display:flex; align-items:center; gap:12px; }

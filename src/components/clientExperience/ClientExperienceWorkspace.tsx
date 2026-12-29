@@ -3,7 +3,8 @@ import FeedbackAnalytics from './FeedbackAnalytics';
 import { Loss, answerLabel, SATISFACTION, EXPERIENCE_VERSION } from '../../services/feedbackPortalService';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowDownToLine, ArrowRight, Check, CheckCircle2, Clock3, Copy, ExternalLink, Flag, Link2, Loader2, Mail, MessageSquare, Plus, RefreshCw, Search, Settings2, ShieldCheck, Star, TrendingUp, Users, X } from 'lucide-react';
+import { AlertCircle, ArrowDownToLine, ArrowRight, Check, CheckCircle2, Clock3, Copy, ExternalLink, Eye, Flag, History, Link2, Loader2, Mail, MessageSquare, Pencil, Plus, RefreshCw, Search, Settings2, ShieldCheck, Star, TrendingUp, Users, X } from 'lucide-react';
+import { ExperienceTable } from './ExperienceTable';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
 import { FeedbackConfiguration, FeedbackInvitation, FeedbackOptions, FeedbackResponse, FeedbackWorkspace, GeneratedFeedback, FEEDBACK_TYPES, feedbackRequest } from '../../services/feedbackPortalService';
@@ -23,6 +24,20 @@ const dueTime = (value?: string) => value ? new Date(value).toLocaleString('en-G
 const badge = (value: string) => <span className={`cx-badge ${['Submitted', 'Sent', 'Reviewed', 'Resolved', 'delivered', 'sent'].includes(value) ? 'success' : ['Failed', 'Revoked', 'Expired', 'failed', 'bounced', 'complained'].includes(value) ? 'danger' : ['Follow-up', 'In progress', 'Open', 'Opened'].includes(value) ? 'warning' : ''}`}>{value}</span>;
 const errorMessage = (reason: unknown) => reason instanceof Error ? reason.message : 'Unable to complete this action. Please try again.';
 const blankInvitation = (days = 14) => ({ clientName: '', clientEmail: '', feedbackType: 'GENERAL_FEEDBACK', matterId: '', prospectId: '', reviewerId: '', expiryDays: days, introduction: '' });
+const PAGE_SIZE = 10;
+
+function downloadFeedback(link: FeedbackInvitation, response: FeedbackResponse) {
+  return exportTablePdf({
+    filename: `${link.requestNumber}_feedback`, title: `Client feedback - ${link.clientName}`,
+    subtitle: `${link.requestNumber} | ${typeName(link.feedbackType)} | Received ${dueTime(response.submittedAt)}`,
+    columns: [{ label: 'Question / Field', value: (row: string[]) => row[0] }, { label: 'Response', value: (row: string[]) => row[1] }],
+    rows: [
+      ...(response.overallRating ? [['Overall experience', (link.nativeVersion === EXPERIENCE_VERSION ? SATISFACTION[response.overallRating - 1] + ' / ' : '') + response.overallRating + ' of 5']] : []),
+      ...(response.wouldRecommend != null ? [['Would recommend', yesNo(response.wouldRecommend)], ['Would instruct again', yesNo(response.wouldInstructAgain)]] : []),
+      ...(response.severity ? [['Red Flag', response.severity], ['Follow-up due', dueTime(response.followUp?.dueDate)], ['Owner', response.ownerName || 'Assigned reviewer']] : []), ...(response.primaryReasonCategory ? [['Reason', `${response.primaryReasonCategory}: ${response.primaryReasonDetail}`]] : []), ['Client comments', response.comments || 'None'], ['Review status', response.reviewStatus], ['Review notes', response.reviewNotes || 'None'], ['Follow-up resolution', response.followUp?.resolution || 'None'],
+    ],
+  });
+}
 
 export default function ClientExperienceWorkspace(props: Props) {
   const [params, setParams] = useSearchParams();
@@ -43,7 +58,7 @@ export default function ClientExperienceWorkspace(props: Props) {
   const [showGenerate, setShowGenerate] = useState(false), [showSettings, setShowSettings] = useState(false);
   const [invitation, setInvitation] = useState(blankInvitation());
   const [generated, setGenerated] = useState<GeneratedFeedback | null>(null);
-  const secrets = useRef<Record<string, { token: string; url: string }>>({});
+  const secrets = useRef<Record<string, { token: string; url: string; tokenVersion?: number }>>({});
   const [generationError, setGenerationError] = useState('');
   const [compose, setCompose] = useState({ subject: 'We value your feedback — Colin & Colin', message: '' });
   const [selectedResponseId, setSelectedResponseId] = useState(!props.embedded ? params.get('response') || '' : '');
@@ -105,14 +120,14 @@ export default function ClientExperienceWorkspace(props: Props) {
     event.preventDefault();
     void act('generate', async () => {
       const result = await feedbackRequest<GeneratedFeedback>('/links', 'POST', invitation);
-      secrets.current[result.link._id] = { token: result.token, url: result.url }; setGenerated(result); setCopied(false);
+      secrets.current[result.link._id] = { token: result.token, url: result.url, tokenVersion: result.link.tokenVersion }; setGenerated(result); setCopied(false);
       setCompose(value => ({ ...value, message: invitation.introduction }));
       await load();
     }, true).catch(() => {});
   };
-  const copy = async (url: string) => {
+  const copy = async (url: string, onFailure?: () => void) => {
     try { await navigator.clipboard.writeText(url); setCopied(true); toast.success('Feedback link copied.'); }
-    catch { setGenerationError('Your browser could not copy the link. Select the address and copy it manually.'); }
+    catch { onFailure?.(); setGenerationError('Your browser could not copy the link. Select the address and copy it manually.'); }
   };
   const send = () => {
     if (!generated) return;
@@ -128,7 +143,7 @@ export default function ClientExperienceWorkspace(props: Props) {
     if (!window.confirm('Generate a replacement feedback link? The previous link will stop working and any saved draft will be cleared.')) return;
     void act(`regenerate-${link._id}`, async () => {
       const result = await feedbackRequest<GeneratedFeedback>(`/links/${link._id}/regenerate`, 'POST', {});
-      secrets.current[link._id] = { token: result.token, url: result.url }; setGenerated(result); setCompose({ subject: 'We value your feedback — Colin & Colin', message: link.introduction || '' }); setGenerationError(''); setCopied(false); setShowGenerate(true); await load();
+      secrets.current[link._id] = { token: result.token, url: result.url, tokenVersion: result.link.tokenVersion }; setGenerated(result); setCompose({ subject: 'We value your feedback — Colin & Colin', message: link.introduction || '' }); setGenerationError(''); setCopied(false); setShowGenerate(true); await load();
     }).catch(() => {});
   };
   const revoke = (link: FeedbackInvitation) => {
@@ -155,10 +170,87 @@ export default function ClientExperienceWorkspace(props: Props) {
   const waiting = losses.filter(l => l.lossReviewStatus !== 'Approved');
   const visibleResponses = (data?.responses || []).filter(response => searchMatch(linksById.get(response.feedbackRequestId)) && (!status || (actions ? response.followUp?.status : response.reviewStatus) === status) && (!actions || response.followUp?.required) && (tab !== 'flags' || !!response.severity));
   const count = tab === 'links' ? visibleLinks.length : visibleResponses.length;
-  const pages = Math.max(1, Math.ceil(count / 10));
+  const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
   const currentPage = Math.min(page, pages);
-  const rows = <T,>(items: T[]) => items.slice((currentPage - 1) * 10, currentPage * 10);
-  const reviewTable = (responses: FeedbackResponse[]) => <div className="cx-table-scroll"><table className="cx-table"><thead><tr><th>Client / reference</th><th>Questionnaire</th><th>Experience</th><th>{actions ? 'Owner / due date' : 'Received'}</th><th>Review</th><th><span className="cx-sr">Action</span></th></tr></thead><tbody>{responses.map(response => { const link = linksById.get(response.feedbackRequestId); return <tr key={response._id}><td><button className="cx-record-button" onClick={() => openResponse(response)}>{link?.clientName || 'Client'}</button><small>{link?.requestNumber}{link?.matterLabel ? ` · ${link.matterLabel}` : ''}</small></td><td>{typeName(link?.feedbackType || '')}</td><td>{response.overallRating ? <span className="cx-rating-value"><Star size={15} />{response.overallRating}<small>/ 5</small></span> : response.primaryReasonCategory || '—'}<small>{response.wouldRecommend !== undefined ? `Recommend: ${yesNo(response.wouldRecommend)}` : response.primaryReasonDetail}</small></td><td>{actions ? <>{response.ownerName || options.staff.find(user => user._id === response.followUp?.assignedTo)?.name || 'Assigned reviewer'}<small className={response.followUp?.status !== 'Resolved' && new Date(response.followUp?.dueDate || 0).getTime() < Date.now() ? 'cx-overdue' : ''}>Due {dueTime(response.followUp?.dueDate)}</small></> : dueTime(response.submittedAt)}</td><td>{response.severity && <small className="cx-overdue">{response.severity} Red Flag</small>}{badge(actions ? response.followUp?.status || 'Open' : response.reviewStatus)}</td><td><button className="cx-text-button" onClick={() => openResponse(response)}>Review <ArrowRight size={14} /></button></td></tr>; })}</tbody></table></div>;
+  const offset = (currentPage - 1) * PAGE_SIZE;
+  const rows = <T,>(items: T[]) => items.slice(offset, offset + PAGE_SIZE);
+  const responsesByLink = useMemo(() => new Map(data?.responses.map(response => [response.feedbackRequestId, response]) || []), [data]);
+
+  const linkActions = (link: FeedbackInvitation) => {
+    const response = responsesByLink.get(link._id);
+    const submitted = link.linkStatus === 'Submitted' || !!response;
+    const active = !submitted && !['Expired', 'Revoked'].includes(link.linkStatus) && Date.parse(link.expiresAt) > Date.now();
+    const secret = secrets.current[link._id];
+    const canShare = active && secret && secret.tokenVersion === link.tokenVersion;
+    const locked = !!busy || link.emailStatus === 'Sending';
+    const openSharing = () => {
+      if (!canShare) return;
+      setGenerated({ link, token: secret.token, url: secret.url });
+      setCompose({ subject: 'We value your feedback — Colin & Colin', message: link.introduction || '' });
+      setGenerationError(''); setCopied(false); setShowGenerate(true);
+    };
+    const showActivityLabel = !response && !canShare;
+    return <>
+      {response && <button type="button" className="cx-row-button" onClick={() => openResponse(response)}>
+        <Eye size={15} aria-hidden="true" />View response
+      </button>}
+      {canShare && <>
+        <button type="button" className="cx-row-button" disabled={locked} onClick={openSharing}>
+          {link.clientEmail ? <><Mail size={15} aria-hidden="true" />{link.emailStatus === 'Sent' ? 'Remind' : 'Email'}</> : <><Link2 size={15} aria-hidden="true" />Share</>}
+        </button>
+        <button type="button" className="cx-row-button" aria-label="Copy link" title="Copy link" disabled={locked}
+          onClick={() => void copy(secret.url, openSharing)}><Copy size={15} /></button>
+      </>}
+      <button type="button" className="cx-row-button" onClick={() => setSelectedLinkId(link._id)}
+        aria-label={showActivityLabel ? undefined : 'View activity'} title="View activity">
+        <History size={15} aria-hidden="true" />{showActivityLabel && 'Activity'}
+      </button>
+      {!submitted && <>
+        <button type="button" className="cx-row-button" aria-label="Regenerate link" title="Regenerate link"
+          disabled={locked} onClick={() => regenerate(link)}><RefreshCw size={15} /></button>
+        {active && <button type="button" className="cx-row-button danger" aria-label="Revoke link" title="Revoke link"
+          disabled={locked} onClick={() => revoke(link)}><X size={16} /></button>}
+      </>}
+    </>;
+  };
+
+  const reviewTable = (responses: FeedbackResponse[]) => <ExperienceTable
+    label={tab === 'overview' ? 'Recent feedback' : tabs.find(item => item.id === tab)!.label}
+    rows={responses} offset={tab === 'overview' ? 0 : offset}
+    headings={['Client / reference', 'Questionnaire', 'Experience', actions ? 'Owner / due date' : 'Received', actions ? 'Status' : 'Review']}
+    actions={response => {
+      const link = linksById.get(response.feedbackRequestId);
+      if (!link) return <span className="cx-help">Unavailable</span>;
+      const resolved = (actions ? response.followUp?.status : response.reviewStatus) === 'Resolved';
+      const label = resolved ? 'View' : tab === 'flags' ? 'Review flag' : tab === 'followups' ? 'Follow up' : 'Review';
+      const Icon = resolved ? Eye : tab === 'flags' ? Flag : Pencil;
+      const key = 'pdf-' + response._id;
+      return <>
+        <button type="button" className="cx-row-button" onClick={() => openResponse(response)}>
+          <Icon size={15} aria-hidden="true" />{label}
+        </button>
+        <button type="button" className="cx-row-button" title="Download PDF" aria-label="Download PDF" disabled={!!busy}
+          onClick={() => void act(key, () => downloadFeedback(link, response)).catch(() => {})}>
+          {busy === key ? <Loader2 size={15} className="cx-spin" /> : <ArrowDownToLine size={15} />}
+        </button>
+      </>;
+    }}>
+    {response => {
+      const link = linksById.get(response.feedbackRequestId);
+      return <>
+        <td><button type="button" className="cx-record-button" disabled={!link} onClick={() => openResponse(response)}>{link?.clientName || 'Client'}</button>
+          <small>{link?.requestNumber}{link?.matterLabel ? ` · ${link.matterLabel}` : ''}</small></td>
+        <td>{typeName(link?.feedbackType || '')}</td>
+        <td>{response.overallRating ? <span className="cx-rating-value"><Star size={15} />{response.overallRating}<small>/ 5</small></span> : response.primaryReasonCategory || '—'}
+          <small>{response.wouldRecommend != null ? `Recommend: ${yesNo(response.wouldRecommend)}` : response.primaryReasonDetail}</small></td>
+        <td>{actions ? <>{response.ownerName || options.staff.find(user => user._id === response.followUp?.assignedTo)?.name || 'Assigned reviewer'}
+          <small className={response.followUp?.status !== 'Resolved' && new Date(response.followUp?.dueDate || 0).getTime() < Date.now() ? 'cx-overdue' : ''}>Due {dueTime(response.followUp?.dueDate)}</small>
+        </> : dueTime(response.submittedAt)}</td>
+        <td>{response.severity && <small className="cx-overdue">{response.severity} Red Flag</small>}
+          {badge(actions ? response.followUp?.status || 'Open' : response.reviewStatus)}</td>
+      </>;
+    }}
+  </ExperienceTable>;
   return <section className={`cx-workspace${props.embedded ? ' cx-embedded' : ''}`}>
     <header className="cx-workspace-header"><h1>Client Experience</h1><div className="cx-toolbar-actions"><button className="cx-icon-button" title="Refresh client experience" aria-label="Refresh client experience" disabled={loading || !!busy} onClick={() => void load()}><RefreshCw size={17} className={loading ? 'cx-spin' : ''} /></button>{configuration?.canConfigure && <button className="cx-button secondary" onClick={() => setShowSettings(true)}><Settings2 size={16} /><span>Settings</span></button>}<button className="cx-button" disabled={!configuration || !!busy} onClick={() => void openGenerate()}><Plus size={17} />Generate Feedback Link</button></div></header>
     {error && <div className="cx-error" role="alert"><AlertCircle size={18} /><span>{error}</span><button onClick={() => void load()}>Retry</button></div>}
@@ -178,8 +270,19 @@ export default function ClientExperienceWorkspace(props: Props) {
       {tab === 'assessments' ? <Assessments losses={losses} data={data} refresh={load} /> :
        tab === 'analytics' ? <FeedbackAnalytics data={data} losses={losses} /> :
        tab === 'overview' ? <div className="cx-card"><div className="cx-card-heading"><h2>Recent feedback</h2><button className="cx-text-button" onClick={() => chooseTab('responses')}>All responses <ArrowRight size={14} /></button></div>{data.responses.length ? reviewTable(data.responses.slice(0, 5)) : <div className="cx-empty"><MessageSquare size={31} /><h3>No feedback received yet</h3><button className="cx-button" onClick={() => void openGenerate()}><Link2 size={16} />Generate Feedback Link</button></div>}</div> : <div className="cx-card"><div className="cx-card-heading"><div><h2>{tabs.find(item => item.id === tab)?.label}</h2></div><span className="cx-count">{count} records</span></div><div className="cx-filters"><label><Search size={16} /><input type="search" placeholder="Search client, reference, or matter…" value={search} onChange={event => setSearch(event.target.value)} aria-label="Search feedback" /></label><select aria-label="Filter feedback status" value={status} onChange={event => setStatus(event.target.value)}><option value="">All statuses</option>{(tab === 'links' ? ['Created', 'Opened', 'In progress', 'Submitted', 'Expired', 'Revoked', 'Failed'] : actions ? ['Open', 'In progress', 'Resolved'] : ['New', 'Reviewed', 'Follow-up', 'Resolved']).map(value => <option key={value}>{value}</option>)}</select></div>
-        {!count ? <div className="cx-empty"><MessageSquare size={30} /><h3>{search || status ? 'No matching feedback' : tab === 'links' ? 'No feedback invitations yet' : actions ? 'No follow-up actions to show' : 'No responses received yet'}</h3>{tab === 'links' && <button className="cx-button" onClick={() => void openGenerate()}><Plus size={16} />Generate Feedback Link</button>}</div> : tab === 'links' ? <div className="cx-table-scroll"><table className="cx-table cx-links-table"><thead><tr><th>Client / reference</th><th>Questionnaire</th><th>Link status</th><th>Email</th><th>Expires</th><th>Actions</th></tr></thead><tbody>{rows(visibleLinks).map(link => <tr key={link._id}><td><button className="cx-record-button" onClick={() => setSelectedLinkId(link._id)}>{link.clientName}</button><small>{link.requestNumber}</small><small>{link.clientEmail || 'Shared directly'}{link.matterLabel ? ` · ${link.matterLabel}` : ''}</small></td><td>{typeName(link.feedbackType)}<small>{link.triggerReason}</small></td><td>{badge(link.linkStatus)}</td><td>{badge(link.sharedAt ? 'Shared manually' : link.emailStatus || 'Not sent')}{link.emailError && <small className="cx-overdue">{link.emailError}</small>}</td><td>{time(link.expiresAt)}</td><td><div className="cx-row-actions">{link.linkStatus === 'Submitted' ? <button className="cx-text-button" onClick={() => { const response = data.responses.find(response => response.feedbackRequestId === link._id); if (response) openResponse(response); }}>View response <ArrowRight size={14} /></button> : <><button className="cx-text-button" disabled={!secrets.current[link._id] || ['Expired', 'Revoked'].includes(link.linkStatus)} title={secrets.current[link._id] ? 'Copy private feedback link' : 'Regenerate to obtain a new copy'} onClick={() => void copy(secrets.current[link._id].url)}><Copy size={14} />Copy</button>{secrets.current[link._id] && link.clientEmail && !['Expired', 'Revoked'].includes(link.linkStatus) && <button className="cx-text-button" onClick={() => { setGenerated({ link, ...secrets.current[link._id] }); setCompose({ subject: 'We value your feedback — Colin & Colin', message: link.introduction }); setGenerationError(''); setShowGenerate(true); }}><Mail size={14} />Email</button>}<button className="cx-text-button" disabled={!!busy} onClick={() => regenerate(link)}><RefreshCw size={14} />Regenerate</button>{link.linkStatus !== 'Revoked' && <button className="cx-text-button danger" disabled={!!busy} onClick={() => revoke(link)}><X size={14} />Revoke</button>}</>}</div></td></tr>)}</tbody></table></div> : reviewTable(rows(visibleResponses))}
-        {count > 0 && <footer className="cx-pagination"><span>Showing {(currentPage - 1) * 10 + 1}–{Math.min(currentPage * 10, count)} of {count}</span><div><button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage} / {pages}</span><button disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>Next</button></div></footer>}
+        {!count ? <div className="cx-empty"><MessageSquare size={30} /><h3>{search || status ? 'No matching feedback' : tab === 'links' ? 'No feedback invitations yet' : actions ? 'No follow-up actions to show' : 'No responses received yet'}</h3>{tab === 'links' && <button className="cx-button" onClick={() => void openGenerate()}><Plus size={16} />Generate Feedback Link</button>}</div> : tab === 'links' ?
+          <ExperienceTable label="Feedback Links" rows={rows(visibleLinks)} offset={offset}
+            headings={['Client / reference', 'Questionnaire', 'Link status', 'Email', 'Expires']} actions={linkActions}>
+            {link => <>
+              <td><button type="button" className="cx-record-button" onClick={() => setSelectedLinkId(link._id)}>{link.clientName}</button>
+                <small>{link.requestNumber}</small><small>{link.clientEmail || 'Shared directly'}{link.matterLabel ? ` · ${link.matterLabel}` : ''}</small></td>
+              <td>{typeName(link.feedbackType)}<small>{link.triggerReason}</small></td>
+              <td>{badge(link.linkStatus)}</td>
+              <td>{badge(link.sharedAt ? 'Shared manually' : link.emailStatus || 'Not sent')}{link.emailError && <small className="cx-overdue">{link.emailError}</small>}</td>
+              <td>{time(link.expiresAt)}</td>
+            </>}
+          </ExperienceTable> : reviewTable(rows(visibleResponses))}
+        {count > 0 && <footer className="cx-pagination"><span>Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, count)} of {count}</span><div><button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage} / {pages}</span><button disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>Next</button></div></footer>}
       </div>}
     </> : !loading && <div className="cx-empty"><AlertCircle size={32} /><p>Client experience could not load.</p><button className="cx-button" onClick={() => void load()}>Try again</button></div>}
     <Dialog open={showGenerate} onOpenChange={open => { if (!busy) setShowGenerate(open); }}><DialogContent className="cx-dialog cx-invitation-dialog" overlayClassName="cx-overlay"><DialogHeader className="cx-dialog-heading"><span className="cx-dialog-icon">{generated ? <CheckCircle2 size={24} /> : <Link2 size={24} />}</span><div><DialogTitle>{generated ? 'Your feedback invitation is ready' : 'Generate Feedback Link'}</DialogTitle><DialogDescription className="cx-sr">{generated ? 'Share the feedback link.' : 'Choose the client and questionnaire.'}</DialogDescription></div></DialogHeader><div className="cx-dialog-body">
@@ -214,11 +317,9 @@ function FeedbackReviewDialog({ response, link, options, optionsError, onReloadO
   const save = async (event: React.FormEvent) => { event.preventDefault(); if (busy) return; setBusy('save'); setError(''); try { await feedbackRequest(`/responses/${response._id}/review`, 'PUT', { ...review, revision: response.revision }); await onSaved(); } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(''); } };
   const download = async () => {
     setBusy('pdf'); setError('');
-    try { await exportTablePdf({ filename: `${link.requestNumber}_feedback`, title: `Client feedback - ${link.clientName}`, subtitle: `${link.requestNumber} | ${typeName(link.feedbackType)} | Received ${dueTime(response.submittedAt)}`, columns: [{ label: 'Question / Field', value: (row: string[]) => row[0] }, { label: 'Response', value: (row: string[]) => row[1] }], rows: [
-      ...(response.overallRating ? [['Overall experience', (link.nativeVersion === EXPERIENCE_VERSION ? SATISFACTION[response.overallRating - 1] + ' / ' : '') + response.overallRating + ' of 5']] : []),
-      ...(response.wouldRecommend != null ? [['Would recommend', yesNo(response.wouldRecommend)], ['Would instruct again', yesNo(response.wouldInstructAgain)]] : []),
-      ...(response.severity ? [['Red Flag', response.severity], ['Follow-up due', dueTime(response.followUp?.dueDate)], ['Owner', response.ownerName || 'Assigned reviewer']] : []), ...(response.primaryReasonCategory ? [['Reason', `${response.primaryReasonCategory}: ${response.primaryReasonDetail}`]] : []), ['Client comments', response.comments || 'None'], ['Review status', response.reviewStatus], ['Review notes', response.reviewNotes || 'None'], ['Follow-up resolution', response.followUp?.resolution || 'None'],
-    ] }); } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(''); }
+    try { await downloadFeedback(link, response); }
+    catch (reason) { setError(errorMessage(reason)); }
+    finally { setBusy(''); }
   };
   const retry = async () => { setBusy('retry'); setError(''); try { await feedbackRequest(`/links/${link._id}/retry-notifications`, 'POST', {}); await onSaved(); } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(''); } };
   const followup = response.followUp?.required || review.reviewStatus === 'Follow-up';
