@@ -582,8 +582,17 @@ export const updateCaseWorkflowProgress = async (c: any, inst: any, session?: mo
     isWorkflowInstanceCompleted(inst) ||
     String(c?.status || '').trim().toLowerCase() === 'closed' ||
     String(c?.workflowProgress?.status || '').trim() === 'Completed';
+  const previouslyClosed = c.status === 'Closed' || c.workflowProgress?.status === 'Completed';
+  const needsInvitation = workflowCompleted && !previouslyClosed && c.matterTiming !== 'historical';
+  if (needsInvitation) {
+    c.feedbackClosurePending = true;
+    c.feedbackClosureAt ||= new Date();
+  } else if (!workflowCompleted && c.feedbackClosurePending) {
+    c.feedbackClosurePending = false;
+    c.feedbackClosureAt = undefined;
+  }
   c.workflowProgress = {
-    status: workflowCompleted ? 'Completed' : 'In Progress',
+    status: workflowCompleted && !needsInvitation ? 'Completed' : 'In Progress',
     // Displayed current step follows WORK done (ticked), so the Case List
     // "Current Step" and "Next Deadline" columns advance the moment a stage's
     // actions are all ticked. `inst.currentStepKey` (review-chain pointer) is
@@ -618,7 +627,7 @@ export const updateCaseWorkflowProgress = async (c: any, inst: any, session?: mo
     completedValue: { amount: completedValueAmount || 0, currency: existingCurrency },
   };
 
-  if (workflowCompleted) {
+  if (workflowCompleted && !needsInvitation) {
     c.status = 'Closed';
   }
 
@@ -1496,6 +1505,8 @@ export const reopenStep = async (req: AuthRequest, res: Response) => {
     // completed matter. All regular template/case saves preserve Closed.
     if (wasCompletedMatter) {
       c.status = 'In Progress';
+      c.feedbackClosurePending = false;
+      c.feedbackClosureAt = undefined;
       if (c.workflowProgress) c.workflowProgress.status = 'In Progress';
     }
     await saveWorkflowWithCaseProgress(c, inst);

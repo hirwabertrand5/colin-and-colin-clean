@@ -1239,6 +1239,11 @@ const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ userRole }) => {
 
   return (
     <div>
+      {(caseData as { feedbackClosurePending?: boolean }).feedbackClosurePending && (
+        <div role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Closure is pending delivery of the completion questionnaire. <button className="font-semibold underline" onClick={() => selectTab('clientExperience')}>Review feedback links</button>
+        </div>
+      )}
       {/* Header */}
       <div className="mb-6">
         <button

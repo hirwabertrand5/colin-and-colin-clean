@@ -1,8 +1,8 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, Search, Briefcase, ArrowUpDown } from 'lucide-react';
+import { Search, Briefcase, ArrowUpDown } from 'lucide-react';
 import { UserRole } from '../../App';
-import { getAllCases, CaseData } from '../../services/caseService';
+import { getClosedMatters, ClosedMatterRow } from '../../services/caseService';
 import usePageTitle from '../../hooks/usePageTitle';
 import { isCompletedMatter } from '../../utils/matterLifecycle';
 import {
@@ -12,7 +12,6 @@ import {
   getUrgencyColorForDueDate,
   resolveDeadlineDateTime,
 } from '../../utils/workflowDeadline';
-import { getCasePracticePath } from '../../utils/caseLabels';
 import { formatCaseAssignedTo } from '../../utils/caseAssignments';
 import SortableHeader from '../ui/SortableHeader';
 import TableExport from '../ui/TableExport';
@@ -21,8 +20,12 @@ interface ClosedCasesProps {
   userRole: UserRole;
 }
 
-const isAssociateLike = (role: UserRole) =>
-  role === 'associate' || role === 'trainee_associate' || role === 'senior_associate' || role === 'intern';
+const workflowName = (row: ClosedMatterRow) => row.pendingLossStatus ? 'Non-Converted' : row.workflow || row.matterType || row.caseType || '—';
+const stepName = (row: ClosedMatterRow) => row.pendingLossStatus || 'Completed';
+const rowLink = (row: ClosedMatterRow, role: UserRole) => {
+  if (!row.pendingLossStatus) return `/cases/${row._id}`;
+  return role === 'intern' ? `/matters/intake-prospects/${row._id}` : `/client-experience?tab=assessments&prospectId=${row._id}`;
+};
 
 export default function ClosedCases({ userRole }: ClosedCasesProps) {
   const navigate = useNavigate();
@@ -31,13 +34,14 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
   usePageTitle('Closed Matters');
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortKey, setSortKey] = useState<'nextDeadline' | 'createdAt' | 'caseNo' | 'parties' | 'workflow' | 'currentStep'>('nextDeadline');
+  const [sortKey, setSortKey] = useState<'nextDeadline' | 'createdAt' | 'caseNo' | 'parties' | 'workflow' | 'currentStep' | 'assignedTo'>('nextDeadline');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const COLUMN_SORT_KEYS: Record<string, string> = {
     caseNo: 'caseNo',
     parties: 'parties',
     workflow: 'workflow',
     currentStep: 'currentStep',
+    assignedTo: 'assignedTo',
     createdAt: 'createdAt',
     nextDeadline: 'nextDeadline',
   };
@@ -51,12 +55,10 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
       setSortDir('asc');
     }
   };
-  const [cases, setCases] = useState<CaseData[]>([]);
+  const [cases, setCases] = useState<ClosedMatterRow[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
-  const assocLike = isAssociateLike(userRole);
 
   const deferredSearchTerm = useDeferredValue(searchTerm);
 
@@ -69,10 +71,8 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
     setLoading(true);
     setError('');
     try {
-      const data = await getAllCases();
-      // Consider closed cases as those explicitly marked 'Closed' or where the workflow progress status is 'Completed'.
-      const closed = (data || []).filter(isCompletedMatter);
-      setCases(closed);
+      const data = await getClosedMatters();
+      setCases(data.filter(row => row.pendingLossStatus || isCompletedMatter(row)));
     } catch (err: any) {
       setError(err.message || 'Failed to load closed cases');
     } finally {
@@ -80,7 +80,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
     }
   };
 
-  const getDeadlinePillClassForCase = (c: CaseData) =>
+  const getDeadlinePillClassForCase = (c: ClosedMatterRow) =>
     // Use the same deadline value shown in the table.
     getDeadlinePillClass(
       c.workflowProgress?.nextDueAt || c.workflowProgress?.currentStepDueAt,
@@ -96,7 +96,8 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
       return Number.isFinite(ms) ? ms : 0;
     };
 
-    const urgencyRank = (c: CaseData) => {
+    const urgencyRank = (c: ClosedMatterRow) => {
+      if (c.pendingLossStatus) return -1;
       const start = c.workflowProgress?.currentStepStartAt || c.workflowStartDate || c.createdAt;
       const due = c.workflowProgress?.currentStepDueAt || c.workflowProgress?.nextDueAt;
       const color = getUrgencyColorForDueDate(due, start);
@@ -107,7 +108,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
       return 4;
     };
 
-    const nextDueAtMs = (c: CaseData) => {
+    const nextDueAtMs = (c: ClosedMatterRow) => {
       const raw = c.workflowProgress?.nextDueAt || c.workflowProgress?.currentStepDueAt;
       if (!raw) return Number.MAX_SAFE_INTEGER;
       const ms = resolveDeadlineDateTime(raw)?.getTime() ?? Number.NaN;
@@ -117,10 +118,10 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
     return cases.map((c, originalIndex) => ({
       c,
       originalIndex,
-      searchable: `${c.caseNo ?? ''} ${c.parties ?? ''} ${formatCaseAssignedTo(c)} ${c.workflow ?? ''} ${c.matterType ?? ''} ${c.caseType ?? ''} ${c.workflowProgress?.currentStepTitle ?? ''} ${c.workflowProgress?.status ?? ''}`.toLowerCase(),
+      searchable: [c.caseNo, c.prospectNo, c.prospectNo && 'Non-Converted', c.parties, formatCaseAssignedTo(c), c.workflow, c.matterType, c.caseType, c.workflowProgress?.currentStepTitle, stepName(c)].join(' ').toLowerCase(),
       createdAtMs: toMs(c.createdAt),
-      workflowLabel: getCasePracticePath(c).toLowerCase(),
-      currentStepLabel: String(c.workflowProgress?.currentStepTitle || '').toLowerCase(),
+      workflowLabel: workflowName(c).toLowerCase(),
+      currentStepLabel: stepName(c).toLowerCase(),
       assignedToLabel: formatCaseAssignedTo(c).toLowerCase(),
       deadlineRank: urgencyRank(c),
       nextDueAtMs: nextDueAtMs(c),
@@ -191,7 +192,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h1 className="text-2xl font-semibold text-gray-900 mb-1">Closed Matters</h1>
-            <p className="text-gray-600">Historical and closed matters (complete case history preserved)</p>
+            <p className="text-gray-600">Closed matters and Non-Converted prospects awaiting partner approval.</p>
           </div>
 
           {/* no create button for closed matters */}
@@ -202,7 +203,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
             <input
               type="text"
-              placeholder="Search by case number or parties..."
+              placeholder="Search by matter, prospect number, name or status..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-gray-400 focus:outline-none"
@@ -225,6 +226,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
               <option value="currentStep">Sort: Current Step</option>
               <option value="caseNo">Sort: Case No.</option>
               <option value="parties">Sort: Parties</option>
+              <option value="assignedTo">Sort: Assigned To</option>
             </select>
 
             <button
@@ -241,15 +243,15 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
               <TableExport
                 filename="closed_matters"
                 title="Closed Matters"
-                subtitle={`${filteredSortedCases.length} matters`}
+                subtitle={`${filteredSortedCases.length} records`}
                 columns={[
-                  { label: 'Case No.', value: (c: CaseData) => c.caseNo || '' },
-                  { label: 'Parties', value: (c: CaseData) => c.parties || '' },
-                  { label: 'Workflow', value: (c: CaseData) => c.workflow || c.matterType || c.caseType || '' },
-                  { label: 'Current Step', value: (c: CaseData) => (c.workflowProgress?.status === 'Completed' ? 'Completed' : c.workflowProgress?.currentStepTitle || '') },
-                  { label: 'Assigned To', value: (c: CaseData) => formatCaseAssignedTo(c) },
-                  { label: 'Date Created', value: (c: CaseData) => c.createdAt || '' },
-                  { label: 'Next Deadline', value: (c: CaseData) => c.workflowProgress?.currentStepDueAt || c.workflowProgress?.nextDueAt || '' },
+                  { label: 'Case / prospect no.', value: (c: ClosedMatterRow) => c.prospectNo && !c.pendingLossStatus ? c.caseNo + ' / ' + c.prospectNo : c.caseNo },
+                  { label: 'Parties', value: (c: ClosedMatterRow) => c.parties },
+                  { label: 'Workflow', value: workflowName },
+                  { label: 'Current Step', value: stepName },
+                  { label: 'Assigned To', value: (c: ClosedMatterRow) => formatCaseAssignedTo(c) },
+                  { label: 'Date Created', value: (c: ClosedMatterRow) => c.createdAt || '' },
+                  { label: 'Next Deadline', value: (c: ClosedMatterRow) => c.workflowProgress?.currentStepDueAt || c.workflowProgress?.nextDueAt || '' },
                 ]}
                 rows={filteredSortedCases}
               />
@@ -268,7 +270,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
             <thead className="bg-gray-50 border-b">
               <tr>
                 <th className="px-6 py-4 text-left text-xs font-medium text-gray-600 uppercase tracking-wider">No.</th>
-                <SortableHeader label="Case No." column="caseNo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-6 py-4 text-xs font-medium text-gray-600 uppercase tracking-wider" />
+                <SortableHeader label="Case / prospect no." column="caseNo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-6 py-4 text-xs font-medium text-gray-600 uppercase tracking-wider" />
                 <SortableHeader label="Parties" column="parties" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-6 py-4 text-xs font-medium text-gray-600 uppercase tracking-wider" />
                 <SortableHeader label="Workflow" column="workflow" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-6 py-4 text-xs font-medium text-gray-600 uppercase tracking-wider" />
                 <SortableHeader label="Current Step" column="currentStep" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-6 py-4 text-xs font-medium text-gray-600 uppercase tracking-wider" />
@@ -283,21 +285,26 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
               {paginatedCases.map((item, index) => (
                 <tr
                   key={item._id}
-                  onClick={() => item._id && navigate(`/cases/${item._id}`)}
+                  onClick={() => item._id && navigate(rowLink(item, userRole))}
                   onKeyDown={(e) => {
-                    if ((e.key === 'Enter' || e.key === ' ') && item._id) navigate(`/cases/${item._id}`);
+                    if ((e.key === 'Enter' || e.key === ' ') && item._id) {
+                      e.preventDefault();
+                      navigate(rowLink(item, userRole));
+                    }
                   }}
                   tabIndex={0}
                   className="cursor-pointer hover:bg-gray-50 transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-400"
                 >
                   <td className="px-6 py-5 text-sm text-gray-500">{(currentPage - 1) * CASES_PER_PAGE + index + 1}</td>
-                  <td className="px-6 py-5 text-sm font-medium text-gray-900">{item.caseNo}</td>
+                  <td className="px-6 py-5 text-sm font-medium text-gray-900">{item.caseNo}
+                    {item.prospectNo && !item.pendingLossStatus && <div className="mt-1 text-xs text-gray-500">Non-Converted · {item.prospectNo}</div>}
+                  </td>
                   <td className="px-6 py-5 text-sm text-gray-900">{item.parties}</td>
-                  <td className="px-6 py-5 text-sm text-gray-700">{item.workflow || item.matterType || '—'}</td>
+                  <td className="px-6 py-5 text-sm text-gray-700">{workflowName(item)}</td>
                   <td className="px-6 py-5 text-sm text-gray-700">
-                    {(String(item.status || '').toLowerCase() === 'closed' || item.workflowProgress?.status === 'Completed')
-                      ? 'Completed'
-                      : item.workflowProgress?.currentStepTitle || '—'}
+                    {item.pendingLossStatus
+                      ? <span className="inline-flex whitespace-nowrap rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">{item.pendingLossStatus}</span>
+                      : stepName(item)}
                   </td>
                   <td className="px-6 py-5 text-sm text-gray-600">{formatCaseAssignedTo(item)}</td>
                   <td className="px-6 py-5 text-sm text-gray-500">{item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '—'}</td>
@@ -312,7 +319,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
                     ) : null}
                   </td>
                   <td className="px-6 py-5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                    <Link to={`/cases/${item._id}`} className="text-sm font-medium text-gray-700 hover:text-gray-900">Open →</Link>
+                    <Link to={rowLink(item, userRole)} className="whitespace-nowrap text-sm font-medium text-gray-700 hover:text-gray-900">{item.pendingLossStatus && userRole !== 'intern' ? 'Assessment' : 'Open'} →</Link>
                   </td>
                 </tr>
               ))}
@@ -331,7 +338,7 @@ export default function ClosedCases({ userRole }: ClosedCasesProps) {
 
         {!loading && filteredSortedCases.length > 0 && (
           <div className="flex items-center justify-between border-t border-gray-200 px-6 py-4">
-            <p className="text-sm text-gray-600">Showing {(currentPage - 1) * CASES_PER_PAGE + 1}-{Math.min(currentPage * CASES_PER_PAGE, filteredSortedCases.length)} of {filteredSortedCases.length} cases</p>
+            <p className="text-sm text-gray-600">Showing {(currentPage - 1) * CASES_PER_PAGE + 1}-{Math.min(currentPage * CASES_PER_PAGE, filteredSortedCases.length)} of {filteredSortedCases.length} records</p>
 
             <div className="flex items-center gap-2">
               <button type="button" onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))} disabled={currentPage === 1} className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">Previous</button>

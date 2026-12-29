@@ -2,6 +2,8 @@ import mongoose, { Schema, Document } from 'mongoose';
 import type { FeedbackResponseSource } from './feedbackRequestModel';
 
 export interface IFeedbackResponse extends Document {
+  severity?: 'High' | 'Critical';
+  taskId?: mongoose.Types.ObjectId;
   nativeVersion?: string;
   primaryReasonCategory?: string;
   primaryReasonDetail?: string;
@@ -15,8 +17,8 @@ export interface IFeedbackResponse extends Document {
   feedbackRequestId: mongoose.Types.ObjectId;
   submittedAt?: Date;
   overallRating?: number;
-  wouldRecommend?: boolean;
-  wouldInstructAgain?: boolean;
+  wouldRecommend?: boolean | 'Maybe';
+  wouldInstructAgain?: boolean | 'Maybe';
   comments?: string;
   rawResponse?: string;
   responseSource?: FeedbackResponseSource;
@@ -27,6 +29,8 @@ export interface IFeedbackResponse extends Document {
 const FeedbackResponseSchema = new Schema<IFeedbackResponse>(
   {
     nativeVersion: String,
+    severity: { type: String, enum: ['High', 'Critical'] },
+    taskId: { type: Schema.Types.ObjectId, ref: 'IndependentTask' },
     primaryReasonCategory: String,
     primaryReasonDetail: String,
     reviewStatus: { type: String, enum: ['New', 'Reviewed', 'Follow-up', 'Resolved'], default: 'New' },
@@ -46,8 +50,8 @@ const FeedbackResponseSchema = new Schema<IFeedbackResponse>(
     feedbackRequestId: { type: Schema.Types.ObjectId, ref: 'FeedbackRequest', required: true, unique: true, index: true },
     submittedAt: { type: Date },
     overallRating: { type: Number, min: 1, max: 5 },
-    wouldRecommend: { type: Boolean },
-    wouldInstructAgain: { type: Boolean },
+    wouldRecommend: { type: Schema.Types.Mixed, validate: (v: unknown) => typeof v === 'boolean' || v === 'Maybe' },
+    wouldInstructAgain: { type: Schema.Types.Mixed, validate: (v: unknown) => typeof v === 'boolean' || v === 'Maybe' },
     comments: { type: String, trim: true },
     rawResponse: { type: String },
     responseSource: { type: String, enum: ['Google Forms', 'Future Native Survey', 'Native Survey', 'API'], default: 'API', trim: true },

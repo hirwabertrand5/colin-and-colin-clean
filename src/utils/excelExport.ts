@@ -1,4 +1,4 @@
-import type { Worksheet } from 'exceljs';
+import type { Row, CellValue } from 'exceljs';
 
 const HEADER_FILL = '#0F172A';
 const HEADER_TEXT = '#FFFFFF';
@@ -36,7 +36,7 @@ const toPercentValue = (value: unknown) => {
   return Number.isFinite(parsed) ? (parsed > 1 ? parsed / 100 : parsed) : 0;
 };
 
-const styleHeaderRow = (row: Worksheet['row'], rowHeight = 26) => {
+const styleHeaderRow = (row: Row, rowHeight = 26) => {
   row.height = rowHeight;
   row.eachCell({ includeEmpty: true }, (cell) => {
     cell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: HEADER_TEXT.replace('#', 'FF') } };
@@ -55,7 +55,7 @@ const styleHeaderRow = (row: Worksheet['row'], rowHeight = 26) => {
   });
 };
 
-const styleTitleRow = (row: Worksheet['row']) => {
+const styleTitleRow = (row: Row) => {
   row.height = 24;
   row.eachCell({ includeEmpty: true }, (cell) => {
     cell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: 'FF0F172A' } };
@@ -68,7 +68,7 @@ const styleTitleRow = (row: Worksheet['row']) => {
   });
 };
 
-const styleDataRow = (row: Worksheet['row'], rowIndex: number, section: ExcelSectionDefinition) => {
+const styleDataRow = (row: Row, rowIndex: number, section: ExcelSectionDefinition) => {
   const isEven = rowIndex % 2 === 0;
   // Autosize rows for multi-line (bullet-list) cells so wrapped text stays visible.
   let rowLineCount = 1;
@@ -116,7 +116,7 @@ const styleDataRow = (row: Worksheet['row'], rowIndex: number, section: ExcelSec
   });
 };
 
-const styleSummaryRow = (row: Worksheet['row']) => {
+const styleSummaryRow = (row: Row) => {
   row.height = 22;
   row.eachCell({ includeEmpty: true }, (cell) => {
     cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF0F172A' } };
@@ -133,17 +133,14 @@ const styleSummaryRow = (row: Worksheet['row']) => {
 export const createStyledWorkbook = async (sheets: Array<ExcelSheetDefinition>) => {
   const { Workbook } = await import('exceljs');
   const workbook = new Workbook();
-  workbook.properties = {
-    title: 'Firm Reports',
-    subject: 'Executive financial and productivity export',
-    creator: 'Colin & Colin',
-  };
+  workbook.title = sheets.length === 1 ? sheets[0].title : 'Firm Reports';
+  workbook.subject = 'Firm report export';
+  workbook.creator = 'Colin & Colin';
 
   sheets.forEach((sheetDefinition) => {
     const worksheet = workbook.addWorksheet(sheetDefinition.title);
     worksheet.views = [{ showGridLines: true }];
     worksheet.properties.defaultRowHeight = 20;
-    worksheet.font = { name: 'Segoe UI', size: 11, color: { argb: 'FF0F172A' } };
 
     let rowIndex = 1;
     sheetDefinition.sections.forEach((section, sectionIndex) => {
@@ -159,14 +156,14 @@ export const createStyledWorkbook = async (sheets: Array<ExcelSheetDefinition>) 
 
       section.rows.forEach((rowValues) => {
         const row = worksheet.getRow(rowIndex);
-        row.values = rowValues;
+        row.values = rowValues as CellValue[];
         styleDataRow(row, rowIndex, section);
         rowIndex += 1;
       });
 
       if (section.summaryRow) {
         const summaryRow = worksheet.getRow(rowIndex);
-        summaryRow.values = section.summaryRow;
+        summaryRow.values = section.summaryRow as CellValue[];
         styleSummaryRow(summaryRow);
         rowIndex += 1;
       }

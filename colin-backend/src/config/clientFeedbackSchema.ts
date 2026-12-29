@@ -1,4 +1,13 @@
 export const FEEDBACK_VERSION = 'client-experience-v1';
+export const EXPERIENCE_VERSION = 'client-experience-v2';
+export const SATISFACTION = ['Very Dissatisfied', 'Dissatisfied', 'Neutral', 'Satisfied', 'Very Satisfied'] as const;
+export const LOSS_CATEGORIES = [
+  'Pricing & Commercial Issues', 'Response & Service Issues', 'Scope & Service Issues',
+  'Client Decision Issues', 'Competitive Issues', 'Internal Firm Constraints',
+  'Client Experience Issues', 'Administrative Issues', 'Other',
+] as const;
+export const MILESTONES = ['Legal Opinion Delivered', 'Major Litigation Milestone', 'Major Transaction Milestone'] as const;
+export const answerLabel = (answer: unknown) => answer === true ? 'Yes' : answer === false ? 'No' : answer === 'Maybe' ? 'Maybe' : 'N/A';
 export const FEEDBACK_TYPES = [
   { id: 'GENERAL_FEEDBACK', name: 'Client experience', description: 'A short review of the client’s experience with our firm.' },
   { id: 'MID_MATTER_FEEDBACK', name: 'Mid-matter feedback', description: 'Understand how the engagement is progressing.' },

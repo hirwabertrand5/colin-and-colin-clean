@@ -538,9 +538,9 @@ export default function IndependentTaskModule({ userRole }: IndependentTaskModul
 
   const canQuickTransition = (task: IndependentTask) => Boolean(nextStatus(task.status));
   const canEditTask = (task: IndependentTask) =>
-    canManage || task.createdBy === currentUser?.name || task.supervisor === currentUser?.name;
+    !task.feedbackResponseId && (canManage || task.createdBy === currentUser?.name || task.supervisor === currentUser?.name);
   const canTransitionTask = (task: IndependentTask) =>
-    canManage || task.assignee === currentUser?.name || task.supervisor === currentUser?.name;
+    !task.feedbackResponseId && (canManage || task.assignee === currentUser?.name || task.supervisor === currentUser?.name);
   const transitionButtonLabel = (task: IndependentTask) => {
     const next = nextStatus(task.status);
     return next ? getTransitionLabel(task.status, next) : '';
@@ -881,7 +881,7 @@ export default function IndependentTaskModule({ userRole }: IndependentTaskModul
                                 <ExternalLink className="h-3.5 w-3.5" />
                                 Open
                               </Link>
-                              {canDeleteIndependentTask(task, { ...currentUser, role: userRole }) && (
+                              {!task.feedbackResponseId && canDeleteIndependentTask(task, { ...currentUser, role: userRole }) && (
                                 <button type="button" onClick={() => removeTask(task)} aria-label={'Delete ' + task.taskNumber}
                                   className="independent-task-delete inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50">
                                   <Trash2 className="h-3.5 w-3.5" />Delete

@@ -67,6 +67,7 @@ export interface IProspect extends Document {
   // Prospect Tracking
   inquiryDescription: string;
   dateReceived: Date;
+  lossReviewStatus?: 'Pending assessment' | 'Awaiting approval' | 'Returned' | 'Approved';
   stage: ProspectStage;
   
   // Assessment
@@ -296,6 +297,7 @@ const ProspectSchema = new Schema<IProspect>(
       required: true,
       default: Date.now,
     },
+    lossReviewStatus: { type: String, enum: ['Pending assessment', 'Awaiting approval', 'Returned', 'Approved'], index: true },
     stage: {
       type: String,
       enum: [

@@ -170,6 +170,20 @@ export const getAllCases = async (): Promise<CaseData[]> => {
   return res.json();
 };
 
+export type ClosedMatterRow = Partial<CaseData> & Pick<CaseData, 'caseNo' | 'parties' | 'assignedTo'> & {
+  prospectNo?: string;
+  pendingLossStatus?: 'Pending assessment' | 'Awaiting approval' | 'Returned';
+};
+
+export const getClosedMatters = async (): Promise<ClosedMatterRow[]> => {
+  const res = await fetch(`${API_URL}/cases?view=closed`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error((await res.json()).message || 'Failed to fetch closed matters');
+  return res.json();
+};
+
 /**
  * Independent tasks may be linked to any matter. This intentionally uses the
  * dedicated, minimal lookup rather than the assignment-filtered Cases list.

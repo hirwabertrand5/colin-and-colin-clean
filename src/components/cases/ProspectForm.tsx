@@ -38,7 +38,7 @@ const STAGE_CHECKLIST = [
   { value: 'Awaiting Client Decision', label: 'Stage 6 – Awaiting Client Decision', subtext: 'Client decision is still pending.' },
   { value: 'Final Follow-Up', label: 'Stage 6.5 – Final Follow-Up', subtext: 'A final follow-up is underway or completed.' },
   { value: 'Converted', label: 'Stage 7 – Converted', subtext: 'The prospect is converted into an engagement.' },
-  { value: 'Non-Converted', label: 'Stage 8 – Non-Converted', subtext: 'The prospect is closed without conversion.' },
+  { value: 'Non-Converted', label: 'Stage 8 – Non-Converted', subtext: 'Appears in Closed Matters while awaiting partner approval.' },
 ] as const;
 const BILLING_TRIGGER_OPTIONS: Prospect['paymentArrangement'][] = [
   'Full Payment',
@@ -274,7 +274,7 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
 
   const handleStageToggle = (stageValue: ProspectStage) => {
     // Ticking a terminal checkbox on an existing prospect asks for confirmation:
-    // Converted moves it to Active Matters, Non-Converted moves it to Closed Matters.
+    // Converted moves it to Active Matters, Non-Converted starts an internal assessment in Client Experience.
     if (prospect && (stageValue === 'Converted' || stageValue === 'Non-Converted')) {
       const alreadyTerminal = prospect.stage === stageValue;
       const checkedNow = !form.completedStages.includes(stageValue);
@@ -369,7 +369,7 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
         referralSource: form.referralSource.trim(),
         estimatedMatterValue: form.estimatedMatterValue ? Number(form.estimatedMatterValue) : undefined,
         estimatedFeeValue: form.estimatedFeeValue ? Number(form.estimatedFeeValue) : undefined,
-        estimatedMatterCurrency: 'RWF',
+        estimatedMatterCurrency: 'RWF' as const,
         paymentArrangement: form.paymentArrangement || undefined,
         paymentMethod: form.paymentMethod || undefined,
         installmentCount: form.installmentCount ? Number(form.installmentCount) : undefined,
@@ -828,8 +828,8 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
 
               <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
                 {prospect && (prospect.stage === 'Converted' || prospect.stage === 'Non-Converted')
-                  ? `This prospect is already ${prospect.stage === 'Converted' ? 'in Active Matters' : 'in Closed Matters'} and can no longer be moved from here.`
-                  : 'Converted moves the prospect to Active Matters. Non-Converted moves it to Closed Matters.'}
+                  ? `This prospect is already ${prospect.stage === 'Converted' ? 'in Active Matters' : 'under loss review or closed'} and can no longer be moved from here.`
+                  : 'Converted moves the prospect to Active Matters. Non-Converted lists it in Closed Matters and starts an internal assessment in Client Experience.'}
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
@@ -984,12 +984,12 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]">
           <div className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl dark:border-gray-700 dark:bg-gray-900 dark:shadow-black/50">
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Move prospect to {terminalTarget === 'Converted' ? 'Active Matters' : 'Closed Matters'}?
+              Move prospect to {terminalTarget === 'Converted' ? 'Active Matters' : 'Internal Assessments'}?
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-gray-600 dark:text-gray-300">
               {terminalTarget === 'Converted'
                 ? 'Ticking Converted will move this prospect to Active Matters and start its matter lifecycle.'
-                : 'Ticking Non-Converted will move this prospect to Closed Matters as a closed history record.'}{' '}
+                : 'This prospect will appear in Closed Matters immediately. Client Experience will prepare a feedback invitation and an internal assessment. The responsible partner must approve final closure.'}{' '}
               Please select the conversion outcome, then confirm.
             </p>
             <div className="mt-5 flex gap-3">
@@ -1035,7 +1035,7 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
                 ✓
               </span>
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                Prospect moved to {movedInfo.stage === 'Converted' ? 'Active Matters' : 'Closed Matters'}
+                Prospect moved to {movedInfo.stage === 'Converted' ? 'Active Matters' : 'Internal Assessments'}
               </h3>
             </div>
             <p className="mt-3 text-sm leading-relaxed text-gray-600 dark:text-gray-300">
@@ -1050,7 +1050,7 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
               {movedInfo.stage === 'Converted' ? (
                 <>in Active Matters and follows the matter lifecycle.</>
               ) : (
-                <>in Closed Matters as a closed record.</>
+                <>listed in Closed Matters and in Client Experience under Internal Assessments. Final closure requires partner approval.</>
               )}
             </p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
@@ -1061,6 +1061,7 @@ export default function ProspectForm({ prospect, onClose, layout = 'modal', onSa
               >
                 Back to prospects
               </button>
+              {movedInfo.stage === 'Non-Converted' && <button type="button" onClick={() => { onClose(); navigate('/client-experience?tab=assessments'); }} className="flex-1 rounded-lg bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white">Open assessment</button>}
               {movedInfo.matterId && (
                 <button
                   type="button"

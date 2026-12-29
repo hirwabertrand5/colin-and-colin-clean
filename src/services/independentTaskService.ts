@@ -107,6 +107,8 @@ export interface IndependentTaskCaseWork {
 }
 
 export interface IndependentTask {
+  feedbackResponseId?: string;
+  feedbackDueAt?: string;
   _id: string;
   /** Server-authorized deletion permission for the authenticated user. */
   canDelete?: boolean;

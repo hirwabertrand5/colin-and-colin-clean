@@ -1,3 +1,5 @@
+import { actOnLoss, listLosses } from '../modules/clientExperience/services/lossReviews';
+import { templateChoices } from '../modules/clientExperience/services/feedbackRules';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { Schema, model } from 'mongoose';
@@ -27,14 +29,19 @@ router.use(authenticate, (req: AuthRequest, res, next) => {
   if (!feedback.FEEDBACK_STAFF.includes(req.user?.role || '')) return res.status(403).json({ message: 'You do not have access to client experience.' });
   next();
 });
+router.get('/assessments', run(async (req, res) => res.json(await listLosses(req))));
+router.put('/assessments/:id', run(async (req, res) => res.json(await actOnLoss(String(req.params.id), req.body, req))));
+router.get('/milestones', run(async (req, res) => res.json(await templateChoices(req))));
 router.get('/configuration', run(async (req, res) => res.json(await feedback.feedbackConfiguration(req))));
 router.put('/configuration', run(async (req, res) => res.json(await feedback.updateFeedbackSettings(req.body, req))));
 router.get('/options', run(async (req, res) => res.json(await feedback.feedbackOptions(req))));
+router.get('/alerts', run(async (req, res) => res.json(await feedback.dashboardAlerts(req))));
 router.get('/workspace', run(async (req, res) => res.json(await feedback.feedbackWorkspace(req))));
 router.get('/links', run(async (req, res) => res.json(await feedback.listFeedbackLinks(req))));
 router.post('/links', run(async (req, res) => res.status(201).json(await feedback.generateFeedbackLink(req.body, req))));
 router.post('/links/:id/regenerate', run(async (req, res) => res.json(await feedback.changeFeedbackLink(req.params.id, 'regenerate', req.body, req))));
 router.post('/links/:id/revoke', run(async (req, res) => res.json(await feedback.changeFeedbackLink(req.params.id, 'revoke', req.body, req))));
+router.post('/links/:id/shared', run(async (req, res) => res.json(await feedback.confirmHandDelivery(req.params.id, req))));
 router.post('/links/:id/send', run(async (req, res) => res.json(await feedback.sendFeedbackInvitation(req.params.id, req.body, req))));
 router.post('/links/:id/retry-notifications', run(async (req, res) => res.json(await feedback.retryFeedbackEmails(req.params.id, req))));
 router.put('/responses/:id/review', run(async (req, res) => res.json(await feedback.reviewFeedback(req.params.id, req.body, req))));

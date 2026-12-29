@@ -76,10 +76,10 @@ export const exportTablePdf = async <T>(params: TableReportParams<T>): Promise<v
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text(10, 11, `Colin & Colin Legal Solutions`);
+  doc.text('Colin & Colin Legal Solutions', 10, 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(12);
-  doc.text(10, 18, params.title);
+  doc.text(params.title, 10, 18);
   doc.setFontSize(9);
   doc.setTextColor(90);
   let metaY = 23;
@@ -130,12 +130,8 @@ export const exportTablePdf = async <T>(params: TableReportParams<T>): Promise<v
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(120);
-    doc.text(
-      10,
-      205,
-      `Colin & Colin Legal Solutions — ${params.title} — Generated ${new Date().toLocaleString()}`
-    );
-    doc.text(280, 205, `Page ${page} of ${pageCount}`);
+    doc.text(`Colin & Colin Legal Solutions — ${params.title} — Generated ${new Date().toLocaleString()}`, 10, 205);
+    doc.text(`Page ${page} of ${pageCount}`, 287, 205, { align: 'right' });
     doc.setFontSize(8);
   }
 

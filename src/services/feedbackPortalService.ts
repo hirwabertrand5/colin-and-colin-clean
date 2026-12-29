@@ -1,30 +1,41 @@
 import { navigationFetch } from './navigationRequest';
 import { API_URL } from './apiConfig';
-export { FEEDBACK_TYPES, FEEDBACK_REASONS, FEEDBACK_QUESTIONS } from '../../colin-backend/src/config/clientFeedbackSchema';
+export { EXPERIENCE_VERSION, SATISFACTION, LOSS_CATEGORIES, MILESTONES, answerLabel, FEEDBACK_TYPES, FEEDBACK_REASONS, FEEDBACK_QUESTIONS } from '../../colin-backend/src/config/clientFeedbackSchema';
 
 export interface FeedbackInvitation {
   _id: string; requestNumber: string; clientName: string; clientEmail: string; feedbackType: string;
+  triggerReason?: string; sharedAt?: string; nativeVersion?: string;
+  partner?: string; associate?: string; matterType?: string;
   matterId?: string; prospectId?: string; matterLabel?: string; reviewerId?: string; createdBy?: string;
   introduction: string; expiresAt: string; createdAt: string; sentAt?: string; openedAt?: string; completedAt?: string;
   linkStatus: string; emailStatus: string; emailError?: string;
   activity: Array<{ action: string; actor: string; detail?: string; at: string }>;
 }
 export interface FeedbackAnswers {
-  overallRating?: number; wouldRecommend?: boolean; wouldInstructAgain?: boolean; comments?: string;
+  overallRating?: number; wouldRecommend?: boolean | 'Maybe'; wouldInstructAgain?: boolean | 'Maybe'; comments?: string;
   primaryReasonCategory?: string; primaryReasonDetail?: string;
 }
 export interface FeedbackResponse extends FeedbackAnswers {
   _id: string; feedbackRequestId: string; submittedAt: string; reviewStatus: string; reviewNotes: string;
+  ownerName?: string; severity?: 'Critical' | 'High'; taskId?: string;
   revision: number; complaintId?: string;
-  followUp?: { required: boolean; status: string; assignedTo?: string; dueDate?: string; resolution: string };
+  followUp?: { required: boolean; status: string; assignedTo?: string; dueDate?: string; resolvedAt?: string; resolution: string };
 }
 export interface FeedbackWorkspace {
   links: FeedbackInvitation[]; responses: FeedbackResponse[];
   deliveries: Array<{ _id: string; feedbackRequestId: string; to: string; status: string; attempts: number; lastError?: string }>;
   metrics: { invitations: number; responses: number; awaitingResponse: number; averageRating: number | null; recommendationRate: number | null; responseRate: number | null; awaitingReview: number; openFollowUps: number };
 }
+export type MilestoneRule = { templateId: string; scope: 'step' | 'stage'; key: string; trigger: string };
+export interface Loss {
+  _id: string; prospectNo: string; clientName: string; estimatedFeeValue?: number; stageCompletedAt?: string;
+  partner?: string; associate?: string; canEdit: boolean; canApprove: boolean; lossReviewStatus: string;
+  review?: { revision: number; category: string; avoidable: boolean; probability: number; improvement: string;
+    submittedBy: string; decidedBy?: string; decisionNote?: string; history: Array<{ actor: string; action: string; at: string; note?: string }> };
+}
 export interface FeedbackConfiguration {
-  settings: { notificationEmail: string; defaultExpiryDays: number; lowRatingThreshold: number };
+  testInbox?: string;
+  settings: { notificationEmail: string; defaultExpiryDays: number; lowRatingThreshold: number; quarterly?: boolean; reminders?: boolean; milestoneRules?: MilestoneRule[] };
   canConfigure: boolean; canViewAll: boolean; notice: string; email: { configured: boolean; message: string };
 }
 export interface FeedbackOptions {

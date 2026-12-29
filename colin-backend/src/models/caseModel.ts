@@ -60,6 +60,8 @@ export interface ICase extends Document {
   intakeProspectId?: mongoose.Types.ObjectId;
   intakeSubmissionId?: mongoose.Types.ObjectId;
 
+  feedbackClosurePending?: boolean;
+  feedbackClosureAt?: Date;
   status: string;
   priority: string;
   assignedTo: string;
@@ -245,6 +247,8 @@ const CaseSchema = new Schema<ICase>(
       trim: true,
     },
 
+    feedbackClosureAt: Date,
+    feedbackClosurePending: { type: Boolean, index: true },
     status: { type: String, default: 'On Boarding', trim: true },
     priority: { type: String, default: 'Medium', trim: true },
 

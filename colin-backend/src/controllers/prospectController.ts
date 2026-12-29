@@ -376,12 +376,14 @@ const buildFeedbackEmailHtml = (prospectId: string) => {
   `;
 };
 
-const createMatterFromProspect = async (
+export const createMatterFromProspect = async (
   prospect: any,
   actorName: string,
-  matterStatus: 'Active' | 'Closed' | 'Temporarily Closed'
+  matterStatus: 'Active' | 'Closed' | 'Temporarily Closed',
+  session?: mongoose.ClientSession
 ) => {
   if (!prospect) return null;
+  if (prospect.lossReviewStatus && prospect.lossReviewStatus !== 'Approved') throw new Error('Partner approval is required before closure.');
   const isTemporaryMatter = matterStatus === 'Temporarily Closed';
   const linkedMatterId = isTemporaryMatter ? prospect.temporaryClosedMatterId : prospect.convertedToMatters;
   if (linkedMatterId) {
@@ -481,8 +483,8 @@ const createMatterFromProspect = async (
     },
   });
 
-  const savedCase = await newCase.save();
-  await linkIntakeDocumentsToMatter(prospect.intakeSubmissionId, savedCase._id);
+  const savedCase = await newCase.save(session ? { session } : undefined);
+  await linkIntakeDocumentsToMatter(prospect.intakeSubmissionId, savedCase._id, session);
 
   // Attach a workflow so the matter behaves like a normal Active Matter:
   // resolve the canonical template from the prospect's legal-service path,
@@ -562,7 +564,7 @@ const createMatterFromProspect = async (
     prospect.engagementDate = new Date();
     prospect.isActive = false;
   }
-  await prospect.save();
+  await prospect.save(session ? { session } : undefined);
 
   return savedCase;
 };
@@ -583,7 +585,7 @@ export const reconcileTerminalProspects = async () => {
 
   for (const prospect of terminalProspects) {
     const matterStatus = getMatterStatusForProspectStage(prospect.stage);
-    if (!matterStatus) continue;
+    if (!matterStatus || (prospect.lossReviewStatus && prospect.lossReviewStatus !== 'Approved')) continue;
 
     const linkedCaseExists = prospect.convertedToMatters ? await Case.exists({ _id: prospect.convertedToMatters }) : false;
     if (!linkedCaseExists) {
@@ -603,21 +605,10 @@ export const reconcileTerminalProspects = async () => {
   return reconciledCount;
 };
 
-const sendProspectFeedbackEmail = async (prospect: any, req: AuthRequest) => {
-  const emailAddress = String(prospect?.contact?.email || '').trim();
-  if (!emailAddress) return { ok: false, error: 'Missing prospect email.' };
-  try {
-    const { default: FeedbackRequest } = await import('../models/clientExperience/feedbackRequestModel');
-    const existing = await FeedbackRequest.exists({ prospectId: prospect._id, nativeVersion: { $exists: true }, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
-    if (existing) return { ok: true };
-    const { generateFeedbackLink, sendFeedbackInvitation } = await import('../modules/clientExperience/services/feedbackPortalService');
-    const generated = await generateFeedbackLink({ clientName: prospect.clientName, clientEmail: emailAddress, prospectId: String(prospect._id), feedbackType: 'LOST_PROSPECT_FEEDBACK' }, req);
-    const delivery = await sendFeedbackInvitation(String(generated.link._id), { token: generated.token }, req);
-    return { ok: delivery.sent };
-  } catch {
-    console.error('[client-experience] Prospect invitation could not be prepared.');
-    return { ok: false };
-  }
+const sendProspectFeedbackEmail = async (prospect: any, _req: AuthRequest) => {
+  // The scheduler also picks up unsent losses after an interrupted request.
+  const { inviteLostProspect } = await import('../modules/clientExperience/services/feedbackAutomation');
+  await inviteLostProspect(prospect).catch(() => console.error('[client-experience] Pending lost prospect invitation', prospect._id));
 };
 
 export const getAllProspects = async (req: AuthRequest, res: Response) => {
@@ -753,6 +744,10 @@ export const createProspectRecord = async (body: any, actor: { id: string; name:
     prospect.stageStatus = prospect.stageStatus || (terminalStages.includes(openingStage as any) ? 'Completed' : 'In Progress');
     const openingSla = getStageSlaHours(openingStage);
     (prospect as any).stageDueAt = prospect.stageDueAt || (openingSla > 0 ? addSlaToDate(openingStart, openingSla) : undefined);
+    if (openingStage === 'Non-Converted') {
+      prospect.lossReviewStatus = 'Pending assessment';
+      prospect.isActive = false;
+    }
     if (terminalStages.includes(openingStage as any)) {
       prospect.stageCompletedAt = prospect.stageCompletedAt || new Date();
       prospect.waitingOn = prospect.waitingOn || 'None';
@@ -773,13 +768,8 @@ export const createProspect = async (req: AuthRequest, res: Response) => {
   try {
     if (!canManageProspects(req.user?.role)) return res.status(403).json({ message: 'You do not have permission to create prospects.' });
     const saved = await createProspectRecord(req.body, req.user!);
-    if (terminalStages.includes(saved.stage as any)) {
-      await createMatterFromProspect(
-        saved,
-        req.user?.name || 'System',
-        saved.stage === 'Converted' ? 'Active' : 'Closed'
-      );
-    }
+    if (saved.stage === 'Non-Converted') await sendProspectFeedbackEmail(saved, req);
+    else if (saved.stage === 'Converted') await createMatterFromProspect(saved, req.user?.name || 'System', 'Active');
     const populated = await Prospect.findById(saved._id)
       .populate('assignedTo', 'name email')
       .populate('responsiblePartner', 'name email role')
@@ -819,6 +809,7 @@ export const updateProspect = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Prospect not found.' });
     }
 
+    if (prospect.lossReviewStatus) return res.status(409).json({ message: 'Manage this loss in Client Experience under Internal Assessments.' });
     const current = prospect.toObject();
     const mergedBody = { ...current, ...req.body, contact: { ...current.contact, ...req.body.contact },
       assignedTo: req.body.assignedTo ?? String(prospect.assignedTo || ''),
@@ -929,14 +920,14 @@ export const updateProspect = async (req: AuthRequest, res: Response) => {
       Object.assign(prospect, merged);
     }
 
+    if (shouldSendFeedbackEmail) {
+      prospect.lossReviewStatus = 'Pending assessment';
+      prospect.isActive = false;
+    }
     const saved = await prospect.save();
 
     if (saved.stage === 'Converted' && !saved.convertedToMatters) {
       await createMatterFromProspect(saved, req.user?.name || 'System', 'Active');
-    }
-
-    if (saved.stage === 'Non-Converted' && !saved.convertedToMatters) {
-      await createMatterFromProspect(saved, req.user?.name || 'System', 'Closed');
     }
 
     if (terminalStages.includes(saved.stage as any) && saved.isActive !== false) {

@@ -1,9 +1,12 @@
+import { feedbackRecipient, feedbackTestMode } from '../../../config/feedbackDelivery';
+import { EXPERIENCE_VERSION, answerLabel } from '../../../config/clientFeedbackSchema';
+import { openFlag, syncFlag, resolvePartners, partnerFor, partners } from './feedbackAlerts';
+import { validateRules } from './feedbackRules';
 import mongoose from 'mongoose';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import RequestModel from '../../../models/clientExperience/feedbackRequestModel';
 import ResponseModel from '../../../models/clientExperience/feedbackResponseModel';
 import Settings from '../../../models/clientExperience/feedbackPortalSettingsModel';
-import RedFlag from '../../../models/clientExperience/redFlagModel';
 import Complaint from '../../../models/clientExperience/complaintModel';
 import User from '../../../models/userModel';
 import Case from '../../../models/caseModel';
@@ -53,6 +56,7 @@ const matterRows = async (req: AuthRequest) => {
   });
 };
 const scope = async (req: AuthRequest): Promise<any> => canConfigureFeedback(req) ? {} : { $or: [
+  { prospectId: { $in: await Prospect.find({ $or: [{ responsiblePartner: req.user!.id }, { responsibleAssociate: req.user!.id }] }).distinct('_id') } },
   { createdBy: req.user!.id }, { reviewerId: req.user!.id }, { matterId: { $in: (await matterRows(req)).map(row => row._id) } },
   { _id: { $in: await ResponseModel.find({ 'followUp.assignedTo': req.user!.id }).distinct('feedbackRequestId') } },
 ] };
@@ -64,6 +68,7 @@ export const feedbackSettings = async (): Promise<any> => {
   return await Settings.findOne({ key: 'feedback' }).lean() || { notificationEmail: 'hirwabertrand10@gmail.com', defaultExpiryDays: 14, lowRatingThreshold: 2 };
 };
 export const feedbackConfiguration = async (req: AuthRequest) => ({
+  testInbox: feedbackTestMode() ? feedbackRecipient('') : '',
   settings: await feedbackSettings(), canConfigure: canConfigureFeedback(req), canViewAll: canConfigureFeedback(req),
   types: FEEDBACK_TYPES, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS, notice: FEEDBACK_NOTICE,
   email: getEmailConfiguration(),
@@ -75,7 +80,10 @@ export const updateFeedbackSettings = async (body: any, req: AuthRequest) => {
   if (!validEmail(notificationEmail)) fail(400, 'Enter a valid receiving email address.');
   if (!Number.isInteger(defaultExpiryDays) || defaultExpiryDays < 1 || defaultExpiryDays > 30) fail(400, 'Link validity must be between 1 and 30 days.');
   if (!Number.isInteger(lowRatingThreshold) || lowRatingThreshold < 1 || lowRatingThreshold > 4) fail(400, 'The low-rating threshold must be between 1 and 4.');
-  const saved = await Settings.findOneAndUpdate({ key: 'feedback' }, { $set: { notificationEmail, defaultExpiryDays, lowRatingThreshold, updatedBy: req.user!.id } }, { returnDocument: 'after', upsert: true });
+  const milestoneRules = await validateRules(body.milestoneRules, (await feedbackSettings()).milestoneRules || []);
+  const saved = await Settings.findOneAndUpdate({ key: 'feedback' }, { $set: { notificationEmail, defaultExpiryDays, lowRatingThreshold, milestoneRules,
+    ...(typeof body.quarterly === 'boolean' ? { quarterly: body.quarterly } : {}),
+    ...(typeof body.reminders === 'boolean' ? { reminders: body.reminders } : {}), updatedBy: req.user!.id } }, { returnDocument: 'after', upsert: true });
   await audit(req, { requestNumber: 'Feedback settings' }, 'Client experience settings updated');
   return saved;
 };
@@ -93,7 +101,7 @@ const audit = async (req: AuthRequest | null, link: any, action: string, session
     action: 'CLIENT_EXPERIENCE_REQUEST_CREATED', message: action, detail: link.requestNumber,
   }], { session });
 };
-export const generateFeedbackLink = async (body: any, req: AuthRequest) => {
+export const generateFeedbackLink = async (body: any, req: AuthRequest, automation?: { automationKey: string; triggerReason: string }) => {
   const settings = await feedbackSettings();
   const clientName = text(body.clientName, 300), clientEmail = text(body.clientEmail, 254).toLowerCase();
   const feedbackType = text(body.feedbackType, 100).toUpperCase().replace(/[ -]+/g, '_');
@@ -117,7 +125,8 @@ export const generateFeedbackLink = async (body: any, req: AuthRequest) => {
   const token = randomBytes(32).toString('base64url');
   const url = urlFor(token);
   const link = await RequestModel.create({
-    nativeVersion: FEEDBACK_VERSION, requestNumber: `FB-${new Date().getUTCFullYear()}-${randomBytes(6).toString('hex').toUpperCase()}`,
+    ...automation,
+    nativeVersion: ['MID_MATTER_FEEDBACK', 'MATTER_COMPLETION_FEEDBACK', 'LOST_PROSPECT_FEEDBACK'].includes(feedbackType) ? EXPERIENCE_VERSION : FEEDBACK_VERSION, requestNumber: `FB-${new Date().getUTCFullYear()}-${randomBytes(6).toString('hex').toUpperCase()}`,
     clientName, clientEmail, feedbackType, introduction: text(body.introduction, 2000),
     clientType: matter ? 'matter' : prospect ? 'prospect' : 'client',
     ...(matter ? { matterId: matter._id, matterLabel: matter.caseNo } : {}), ...(prospect ? { prospectId: prospect._id, matterLabel: prospect.prospectNo } : {}),
@@ -141,7 +150,7 @@ export const changeFeedbackLink = async (recordId: unknown, action: string, body
   const token = action === 'regenerate' ? randomBytes(32).toString('base64url') : '';
   const days = Number(body.expiryDays || (await feedbackSettings()).defaultExpiryDays);
   if (token && (!Number.isInteger(days) || days < 1 || days > 30)) fail(400, 'Choose a validity between 1 and 30 days.');
-  const update: any = token ? { $set: { tokenHash: hash(token), expiresAt: new Date(Date.now() + days * 86400000), emailStatus: 'Not sent', emailError: '', status: 'Pending', draftRevision: 0 }, $unset: { revokedAt: 1, openedAt: 1, draft: 1, draftSavedAt: 1, sentAt: 1 } } : { $set: { revokedAt: new Date(), status: 'Cancelled' }, $unset: { tokenHash: 1, draft: 1 } };
+  const update: any = token ? { $set: { tokenHash: hash(token), expiresAt: new Date(Date.now() + days * 86400000), emailStatus: 'Not sent', emailError: '', status: 'Pending', draftRevision: 0 }, $unset: { revokedAt: 1, openedAt: 1, draft: 1, draftSavedAt: 1, sentAt: 1, sharedAt: 1 } } : { $set: { revokedAt: new Date(), status: 'Cancelled' }, $unset: { tokenHash: 1, draft: 1 } };
   update.$inc = { tokenVersion: 1 };
   update.$push = { activity: event(token ? 'Link regenerated' : 'Link revoked', req.user!.name) };
   const changed = await RequestModel.findOneAndUpdate({ _id: link._id, tokenVersion: version, completedAt: { $exists: false }, $or: [{ emailStatus: { $ne: 'Sending' } }, { emailLeaseUntil: { $lte: new Date() } }] }, update, { returnDocument: 'after' });
@@ -165,7 +174,7 @@ export const sendFeedbackInvitation = async (recordId: unknown, body: any, req: 
   const claim = randomUUID(), version = link.tokenVersion;
   const claimed = await RequestModel.findOneAndUpdate({ _id: link._id, tokenVersion: version, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() }, $or: [{ emailStatus: { $ne: 'Sending' } }, { emailLeaseUntil: { $lte: new Date() } }] }, { $set: { emailStatus: 'Sending', emailClaim: claim, emailLeaseUntil: new Date(Date.now() + 120000) } }, { returnDocument: 'after' });
   if (!claimed) fail(409, 'This invitation changed or an email is already being sent.');
-  const result = await sendEmailResend([link.clientEmail], subject, invitationEmail(link, urlFor(token), message), { idempotencyKey: `feedback/${link._id}/${version}/${link.resendCount || 0}` });
+  const result = await sendEmailResend([feedbackRecipient(link.clientEmail)], subject, invitationEmail(link, urlFor(token), message), { idempotencyKey: `feedback/${link._id}/${version}/${link.resendCount || 0}` });
   const updated = await RequestModel.findOneAndUpdate({ _id: link._id, emailClaim: claim }, {
     $set: { emailStatus: result.ok ? 'Sent' : 'Failed', emailError: result.ok ? '' : result.error, ...(result.ok ? { sentAt: new Date(), lastResentAt: new Date() } : {}) },
     $unset: { emailClaim: 1, emailLeaseUntil: 1 }, ...(result.ok ? { $inc: { resendCount: 1 } } : {}),
@@ -186,7 +195,14 @@ export const publicFeedbackDetails = async (token: string) => {
   if (!link.openedAt) await RequestModel.updateOne({ _id: link._id, openedAt: { $exists: false }, tokenVersion: link.tokenVersion, completedAt: { $exists: false } }, { $set: { openedAt: new Date() }, $push: { activity: event('Form opened', 'Client') } });
   return { reference: link.requestNumber, clientName: link.clientName, feedbackType: link.feedbackType, introduction: link.introduction, expiresAt: link.expiresAt, version: link.nativeVersion, notice: FEEDBACK_NOTICE, questions: FEEDBACK_QUESTIONS, reasons: FEEDBACK_REASONS, draft: link.draft || {}, draftRevision: link.draftRevision || 0, draftSavedAt: link.draftSavedAt };
 };
-const answers = (body: any, lost: boolean, complete: boolean) => {
+const answers = (body: any, link: any, complete: boolean) => {
+  const lost = link.feedbackType === 'LOST_PROSPECT_FEEDBACK';
+  const modern = link.nativeVersion === EXPERIENCE_VERSION;
+  const mid = modern && link.feedbackType === 'MID_MATTER_FEEDBACK';
+  const completion = modern && link.feedbackType === 'MATTER_COMPLETION_FEEDBACK';
+  if ((lost && body.overallRating != null) || ((lost || mid) && (body.wouldRecommend != null || body.wouldInstructAgain != null))) {
+    fail(400, 'Please answer only the questions on this form.');
+  }
   const out: any = {};
   if (body.overallRating !== undefined && body.overallRating !== null && body.overallRating !== '') {
     if (typeof body.overallRating !== 'number' || !Number.isInteger(body.overallRating) || body.overallRating < 1 || body.overallRating > 5) fail(400, 'Choose an overall rating between 1 and 5.');
@@ -194,9 +210,9 @@ const answers = (body: any, lost: boolean, complete: boolean) => {
   } else if (complete && !lost) fail(400, 'Please rate your overall experience.');
   for (const field of ['wouldRecommend', 'wouldInstructAgain']) {
     if (body[field] !== undefined && body[field] !== null && body[field] !== '') {
-      if (typeof body[field] !== 'boolean') fail(400, 'Choose Yes or No for the recommendation and future instruction questions.');
+      if (typeof body[field] !== 'boolean' && !(completion && body[field] === 'Maybe')) fail(400, 'Choose an available answer.');
       out[field] = body[field];
-    } else if (complete && !lost) fail(400, 'Please answer the recommendation and future instruction questions.');
+    } else if (complete && !lost && !mid) fail(400, 'Please answer the recommendation and future instruction questions.');
   }
   out.comments = text(body.comments);
   if (lost) {
@@ -212,7 +228,7 @@ export const saveFeedbackDraft = async (token: string, body: any) => {
   const link = await publicLink(token);
   if (link.completedAt) fail(409, 'Your feedback has already been submitted.');
   if (!Number.isInteger(body.revision) || body.revision < 0) fail(400, 'A valid draft revision is required.');
-  const draft = answers(body.answers || {}, link.feedbackType === 'LOST_PROSPECT_FEEDBACK', false);
+  const draft = answers(body.answers || {}, link, false);
   const changed: any = await RequestModel.findOneAndUpdate({ _id: link._id, tokenVersion: link.tokenVersion, draftRevision: body.revision, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } }, { $set: { draft, draftSavedAt: new Date() }, $inc: { draftRevision: 1 } }, { returnDocument: 'after' });
   if (!changed) fail(409, 'Your feedback changed in another tab. Reload before saving again.');
   return { revision: changed.draftRevision, savedAt: changed.draftSavedAt };
@@ -222,10 +238,10 @@ const queueResponseEmails = async (link: any, response: any, settings: any, sess
   const summary = brandedEmail({ title: 'New client feedback received', eyebrow: 'CLIENT EXPERIENCE', preheader: `${link.clientName} has submitted feedback.`,
     bodyHtml: emailParagraph(`${link.clientName} submitted feedback. Reference: ${link.requestNumber}.`)
       + (response.overallRating ? emailParagraph(`Overall rating: ${response.overallRating} / 5`) : emailParagraph(`Reason: ${response.primaryReasonCategory} — ${response.primaryReasonDetail}`))
-      + (typeof response.wouldRecommend === 'boolean' ? emailParagraph(`Would recommend: ${response.wouldRecommend ? 'Yes' : 'No'}. Would instruct again: ${response.wouldInstructAgain ? 'Yes' : 'No'}.`) : '')
+      + (response.wouldRecommend != null ? emailParagraph(`Would recommend: ${answerLabel(response.wouldRecommend)}. Would instruct again: ${answerLabel(response.wouldInstructAgain)}.`) : '')
       + (response.comments ? emailParagraph(response.comments) : '') + emailAction('Review feedback', reviewUrl), note: 'Client feedback is confidential. Review and record follow-up in the Client Experience workspace.' });
   const receipt = brandedEmail({ title: 'Thank you for your feedback', eyebrow: 'FEEDBACK RECEIVED', preheader: `Your feedback has been received. Reference: ${link.requestNumber}.`, bodyHtml: emailParagraph(`Dear ${link.clientName},`) + emailParagraph(`Thank you for sharing your experience. Your feedback has been received and will be reviewed by our team. Reference: ${link.requestNumber}.`) });
-  const messages = [{ kind: 'summary', to: settings.notificationEmail, subject: `Feedback received: ${link.clientName} · ${link.requestNumber}`, html: summary }, ...(link.clientEmail ? [{ kind: 'receipt', to: link.clientEmail, subject: `Thank you for your feedback · ${link.requestNumber}`, html: receipt }] : [])];
+  const messages = [{ kind: 'summary', to: feedbackRecipient(settings.notificationEmail), subject: `Feedback received: ${link.clientName} · ${link.requestNumber}`, html: summary }, ...(link.clientEmail ? [{ kind: 'receipt', to: feedbackRecipient(link.clientEmail), subject: `Thank you for your feedback · ${link.requestNumber}`, html: receipt }] : [])];
   await EmailDelivery.create(messages.map(message => ({ key: `feedback:${link._id}:${message.kind}:${message.to}`, feedbackRequestId: link._id, category: 'clientExperience', to: message.to, subject: message.subject, html: message.html, status: 'pending', nextAttemptAt: new Date() })), { session, ordered: true });
 };
 export const submitFeedback = async (token: string, body: any) => {
@@ -238,15 +254,18 @@ export const submitFeedback = async (token: string, body: any) => {
       const link = await publicLink(token, session);
       if (link.completedAt) { result = { reference: link.requestNumber, submittedAt: link.completedAt, alreadySubmitted: true }; return; }
       if (body.version !== link.nativeVersion) fail(409, 'The questionnaire has changed. Reload this page before submitting.');
-      const data = answers(body.answers || {}, link.feedbackType === 'LOST_PROSPECT_FEEDBACK', true);
-      const needsFollowUp = (typeof data.overallRating === 'number' && data.overallRating <= settings.lowRatingThreshold) || data.wouldRecommend === false || data.wouldInstructAgain === false || data.primaryReasonCategory === 'Service Experience';
+      const data = answers(body.answers || {}, link, true);
+      const redFlag = data.overallRating <= 2 || data.wouldRecommend === false;
+      const staff = redFlag ? await resolvePartners(link, session) : null;
+      const submittedAt = new Date();
+      const needsFollowUp = redFlag || (typeof data.overallRating === 'number' && data.overallRating <= settings.lowRatingThreshold) || data.wouldRecommend === false || data.wouldInstructAgain === false || data.primaryReasonCategory === 'Service Experience';
       const [response]: any[] = await ResponseModel.create([{
-        feedbackRequestId: link._id, nativeVersion: link.nativeVersion, submittedAt: new Date(), responseSource: 'Native Survey', ...data,
-        reviewStatus: needsFollowUp ? 'Follow-up' : 'New', followUp: { required: needsFollowUp, status: 'Open', assignedTo: link.reviewerId, ...(needsFollowUp ? { dueDate: new Date(Date.now() + 3 * 86400000) } : {}) },
+        feedbackRequestId: link._id, nativeVersion: link.nativeVersion, submittedAt, ...(redFlag ? { severity: data.overallRating === 1 ? 'Critical' : 'High', taskId: new mongoose.Types.ObjectId() } : {}), responseSource: 'Native Survey', ...data,
+        reviewStatus: needsFollowUp ? 'Follow-up' : 'New', followUp: { required: needsFollowUp, status: 'Open', assignedTo: staff?.owner?._id || link.reviewerId, ...(needsFollowUp ? { dueDate: new Date(+submittedAt + (redFlag ? 1 : 3) * 86400000) } : {}) },
       }], { session });
       const claimed = await RequestModel.updateOne({ _id: link._id, tokenVersion: link.tokenVersion, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } }, { $set: { completedAt: response.submittedAt, status: 'Completed' }, $unset: { draft: 1 }, $push: { activity: event('Feedback submitted', 'Client') } }, { session });
       if (!claimed.modifiedCount) fail(409, 'This invitation changed. Please reload before submitting.');
-      if (needsFollowUp) await RedFlag.create([{ feedbackRequestId: link._id, ...(link.matterId ? { matterId: link.matterId } : {}), severity: data.overallRating === 1 ? 'High' : 'Medium', reason: `Feedback follow-up: ${link.clientName} (${link.requestNumber})`, assignedPartner: String(link.reviewerId || ''), status: 'Open' }], { session });
+      if (redFlag) await openFlag(link, response, staff, session);
       await queueResponseEmails(link, response, settings, session);
       await createNotification({ type: 'CLIENT_FEEDBACK_RECEIVED', title: `Feedback received: ${link.clientName}`, message: `${link.requestNumber}${needsFollowUp ? ' · Follow-up required' : ''}`, severity: needsFollowUp ? 'warning' : 'info', audienceUserIds: [...new Set([link.createdBy, link.reviewerId].filter(Boolean).map(String))], audienceRoles: COORDINATORS, link: `/client-experience?tab=responses&response=${response._id}`, dedupeKey: `feedback:received:${link._id}` }, { session, deferEmailQueue: true });
       await audit(null, link, 'Client feedback submitted', session);
@@ -255,18 +274,46 @@ export const submitFeedback = async (token: string, body: any) => {
   } finally { await session.endSession(); }
   return result;
 };
+export const dashboardAlerts = async (req: AuthRequest) => {
+  if (!canConfigureFeedback(req)) fail(403, 'Access denied.');
+  const active = { severity: { $in: ['High', 'Critical'] }, 'followUp.status': { $ne: 'Resolved' } };
+  const [flags, overdue, approvals, closures] = await Promise.all([
+    ResponseModel.countDocuments(active),
+    ResponseModel.countDocuments({ ...active, 'followUp.dueDate': { $lte: new Date() } }),
+    Prospect.countDocuments({ lossReviewStatus: 'Awaiting approval' }),
+    Case.countDocuments({ feedbackClosurePending: true }),
+  ]);
+  return { flags, overdue, approvals, closures };
+};
 export const feedbackWorkspace = async (req: AuthRequest) => {
   const links = await listFeedbackLinks(req);
+  const [matters, prospects, users] = await Promise.all([
+    Case.find({ _id: { $in: links.map(l => l.matterId).filter(Boolean) } }).select('caseAssignments reporting.reportTemplate.partnerInCharge caseType matterType').lean(),
+    Prospect.find({ _id: { $in: links.map(l => l.prospectId).filter(Boolean) } }).select('responsiblePartner responsibleAssociate').lean(),
+    User.find({ role: { $in: FEEDBACK_STAFF } }).select('name email role').lean(),
+  ]);
+  const byMatter = new Map(matters.map(m => [String(m._id), m]));
+  const byProspect = new Map(prospects.map(p => [String(p._id), p]));
+  const names = new Map(users.flatMap(u => [[String(u._id), u.name], [u.email, u.name]] as const));
+  const eligible = users.filter(u => partners.includes(u.role));
+  for (const link of links) {
+    const matter = byMatter.get(String(link.matterId)), prospect = byProspect.get(String(link.prospectId));
+    link.partner = partnerFor(matter, prospect, eligible)?.name;
+    const associate = matter?.caseAssignments?.initiator || String(prospect?.responsibleAssociate || '');
+    link.associate = names.get(associate) || (matter ? associate : '');
+    link.matterType = matter?.matterType || matter?.caseType;
+  }
   const ids = links.map(link => link._id);
   const responses: any[] = await ResponseModel.find({ feedbackRequestId: { $in: ids } }).sort({ submittedAt: -1 }).lean();
   const deliveries = await EmailDelivery.find({ feedbackRequestId: { $in: ids }, category: 'clientExperience' }).select('feedbackRequestId to status attempts lastError createdAt').sort({ createdAt: -1 }).lean();
+  for (const response of responses) response.ownerName = names.get(String(response.followUp?.assignedTo));
   const ratings = responses.filter(response => typeof response.overallRating === 'number');
-  const recommendations = responses.filter(response => typeof response.wouldRecommend === 'boolean');
+  const recommendations = responses.filter(response => response.wouldRecommend != null);
   return { links, responses, deliveries, metrics: {
     invitations: links.length, responses: responses.length,
     awaitingResponse: links.filter(link => ['Created', 'Opened', 'In progress'].includes(link.linkStatus)).length,
     averageRating: ratings.length ? ratings.reduce((total, response) => total + response.overallRating, 0) / ratings.length : null,
-    recommendationRate: recommendations.length ? recommendations.filter(response => response.wouldRecommend).length / recommendations.length * 100 : null,
+    recommendationRate: recommendations.length ? recommendations.filter(response => response.wouldRecommend === true).length / recommendations.length * 100 : null,
     responseRate: links.length ? responses.length / links.length * 100 : null,
     awaitingReview: responses.filter(response => response.reviewStatus === 'New').length,
     openFollowUps: responses.filter(response => response.followUp?.required && response.followUp.status !== 'Resolved').length,
@@ -292,7 +339,7 @@ export const reviewFeedback = async (responseId: unknown, body: any, req: AuthRe
           if (!await User.exists({ _id: ownerId, isActive: { $ne: false }, role: { $in: FEEDBACK_STAFF } }).session(session)) fail(400, 'Choose an active follow-up owner.');
           followUp.assignedTo = ownerId;
         }
-        if (body.followUp.dueDate) {
+        if (body.followUp.dueDate && !response.severity) {
           const date = text(body.followUp.dueDate, 30);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) fail(400, 'Enter a valid follow-up date.');
           followUp.dueDate = new Date(`${date}T15:00:00.000Z`);
@@ -308,7 +355,8 @@ export const reviewFeedback = async (responseId: unknown, body: any, req: AuthRe
       if (followUp.required && (!followUp.assignedTo || !followUp.dueDate)) fail(400, 'Assign an owner and due date for the follow-up.');
       if (followUp.required && followUp.status === 'Resolved' && !followUp.resolution) fail(400, 'Record the resolution before closing the follow-up.');
       if (followUp.required && followUp.status !== 'Resolved' && status !== 'Follow-up') fail(400, 'Resolve the outstanding follow-up before closing this review.');
-      if (followUp.status === 'Resolved') followUp.resolvedAt = new Date();
+      if (followUp.status === 'Resolved') followUp.resolvedAt ||= new Date();
+      else delete followUp.resolvedAt;
       let complaintId = response.complaintId;
       if (body.recordComplaint === true && !complaintId) {
         if (!reviewNotes && !response.comments) fail(400, 'Describe the complaint in the review notes.');
@@ -318,14 +366,23 @@ export const reviewFeedback = async (responseId: unknown, body: any, req: AuthRe
       result = await ResponseModel.findOneAndUpdate({ _id: response._id, revision: body.revision }, { $set: { reviewStatus: status, reviewNotes, reviewedAt: new Date(), reviewedBy: req.user!.id, followUp, ...(complaintId ? { complaintId } : {}) }, $inc: { revision: 1 } }, { returnDocument: 'after', session });
       if (!result) fail(409, 'This response changed. Refresh and try again.');
       await RequestModel.updateOne({ _id: link._id }, { $push: { activity: event(`Review: ${status}`, req.user!.name, reviewNotes) } }, { session });
-      if (followUp.required) await RedFlag.findOneAndUpdate({ feedbackRequestId: link._id }, { $set: { status: followUp.status === 'Resolved' ? 'Resolved' : 'In Progress', assignedPartner: String(followUp.assignedTo), ...(followUp.status === 'Resolved' ? { resolvedAt: new Date(), resolvedBy: req.user!.name, resolution: followUp.resolution } : {}), reason: `Feedback follow-up: ${link.clientName} (${link.requestNumber})`, ...(link.matterId ? { matterId: link.matterId } : {}) } }, { session, upsert: true });
+      if (followUp.required) await syncFlag(result, req.user!.name, session);
       if (complaintId && status === 'Resolved') await Complaint.updateOne({ _id: complaintId }, { $set: { status: 'Resolved', closedAt: new Date(), resolution: followUp.resolution || reviewNotes } }, { session });
       if (followUp.required && followUp.status !== 'Resolved') await createNotification({ type: 'CLIENT_FEEDBACK_FOLLOW_UP', title: `Feedback follow-up: ${link.clientName}`, message: `${link.requestNumber} · Due ${new Date(followUp.dueDate).toLocaleDateString('en-GB', { timeZone: 'Africa/Kigali' })}`, audienceUserIds: [String(followUp.assignedTo)], link: `/client-experience?tab=followups&response=${response._id}`, dedupeKey: `feedback:followup:${response._id}:${response.revision + 1}` }, { session, deferEmailQueue: true });
-      if (status === 'Resolved') await Notification.updateMany({ dedupeKey: { $regex: `^feedback:(received:${link._id}|followup:${response._id}:|due:${response._id}:)` } }, { $set: { resolvedAt: new Date() } }, { session });
+      if (status === 'Resolved') await Notification.updateMany({ dedupeKey: { $regex: `^feedback:(received:${link._id}|flag:${response._id}|followup:${response._id}:|due:${response._id}:)` } }, { $set: { resolvedAt: new Date() } }, { session });
       await audit(req, link, `Feedback review: ${status}`, session);
     });
   } finally { await session.endSession(); }
   return result;
+};
+export const confirmHandDelivery = async (recordId: unknown, req: AuthRequest) => {
+  const link = await authorizedFeedback(recordId, req);
+  if (link.feedbackType !== 'MATTER_COMPLETION_FEEDBACK' || !link.matterId || !canConfigureFeedback(req)) fail(403, 'Only coordinators can confirm manual delivery for a matter.');
+  const saved = await RequestModel.findOneAndUpdate({ _id: link._id, tokenVersion: link.tokenVersion, completedAt: { $exists: false }, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } },
+    { $set: { sharedAt: new Date() }, $push: { activity: event('Manual delivery confirmed', req.user!.name) } }, { returnDocument: 'after' });
+  if (!saved) fail(409, 'Refresh and use a current invitation.');
+  await audit(req, link, 'Manual completion questionnaire delivery confirmed');
+  return safeLink(saved);
 };
 export const retryFeedbackEmails = async (recordId: unknown, req: AuthRequest) => {
   const link = await authorizedFeedback(recordId, req);

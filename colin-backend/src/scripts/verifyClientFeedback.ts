@@ -1,3 +1,12 @@
+import Prospect from '../models/prospectModel';
+import Task from '../modules/independentTasks/models/independentTaskModel';
+import Workflow from '../models/workflowInstanceModel';
+import Template from '../models/workflowTemplateModel';
+import { inviteLostProspect, runFeedbackAutomation } from '../modules/clientExperience/services/feedbackAutomation';
+import { createProspectRecord, reconcileTerminalProspects } from '../controllers/prospectController';
+import { updateCaseWorkflowProgress } from '../controllers/workflowController';
+import { getAllCases } from '../controllers/caseController';
+import { authenticate } from '../middleware/authMiddleware';
 /** Actual API + optional browser checks on a disposable database. No production database is opened. */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -24,6 +33,7 @@ import { brandedEmail, emailParagraph } from '../services/emailBranding';
 import { sendEmailResend } from '../services/emailResendService';
 
 async function main() {
+  process.env.CLIENT_EXPERIENCE_LIVE = 'false';
   process.env.JWT_SECRET = 'disposable-client-feedback-verification';
   process.env.PUBLIC_CLIENT_URL = 'https://feedback.test.invalid';
   process.env.NOTIFICATION_EMAIL_ENABLED = 'false';
@@ -54,6 +64,7 @@ async function main() {
     await ClientIntakeSettings.create({ key: 'portal', notificationEmail: 'intake@test.invalid' });
     await Promise.all(Object.values(mongoose.models).map(model => model.init()));
     const app = express(); app.use(express.json({ limit: '2mb' })); app.use('/api/client-experience', feedbackRoutes);
+    app.get('/api/cases', authenticate, getAllCases);
     app.use(express.static(path.resolve(__dirname, '../../../build'))); app.use((_req, res) => res.sendFile(path.resolve(__dirname, '../../../build/index.html')));
     server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -128,18 +139,24 @@ async function main() {
     pass('Worker sends the receiving summary and client receipt even when general notification email rollout is disabled');
 
     const response: any = await FeedbackResponse.findOne({ feedbackRequestId: first.link._id }).lean();
+    assert.equal(+response.followUp.dueDate - +response.submittedAt, 86400000);
+    const task = await Task.findById(response.taskId);
+    assert.equal(task?.status, 'Assigned');
+    assert.equal(Number(task?.feedbackDueAt), Number(response.followUp.dueDate));
     const review = { revision: response.revision, reviewStatus: 'Follow-up', reviewNotes: 'Call the client and clarify the concern.', recordComplaint: true, followUp: { assignedTo: String(other._id), dueDate: '2026-12-25', status: 'In progress', resolution: '' } };
     assert.equal((await req(`/responses/${response._id}/review`, review, other, 'PUT')).status, 404);
     const reviewed = await ok(`/responses/${response._id}/review`, review, owner, 'PUT');
     assert.equal(reviewed.followUp.assignedTo, String(other._id)); assert.equal(await Complaint.countDocuments({ _id: reviewed.complaintId }), 1);
     assert.equal((await ok('/workspace', undefined, other)).responses.length, 1);
     assert.equal((await req(`/responses/${response._id}/review`, review, owner, 'PUT')).status, 409);
-    await runClientFeedbackReminders(new Date('2026-12-26T09:00:00Z'));
+    await runClientFeedbackReminders(new Date(+response.followUp.dueDate + 1000));
     const reminders = await Notification.countDocuments({ dedupeKey: { $regex: `^feedback:due:${response._id}:` } });
-    await runClientFeedbackReminders(new Date('2026-12-26T09:00:00Z'));
+    await runClientFeedbackReminders(new Date(+response.followUp.dueDate + 1000));
     assert.equal(await Notification.countDocuments({ dedupeKey: { $regex: `^feedback:due:${response._id}:` } }), reminders); assert(reminders > 0);
     assert.equal((await req(`/responses/${response._id}/review`, { ...review, revision: reviewed.revision, reviewStatus: 'Resolved' }, other, 'PUT')).status, 400);
     const resolved = await ok(`/responses/${response._id}/review`, { ...review, revision: reviewed.revision, reviewStatus: 'Resolved', followUp: { ...review.followUp, status: 'Resolved', resolution: 'Client contacted; concern addressed and confirmed.' } }, other, 'PUT');
+    assert.equal((await Task.findById(response.taskId))?.status, 'Completed');
+    assert.equal(Date.parse(resolved.followUp.dueDate), Number(response.followUp.dueDate));
     assert.equal(resolved.reviewStatus, 'Resolved'); assert.equal((await RedFlag.findOne({ feedbackRequestId: first.link._id }))!.status, 'Resolved');
     assert.equal((await Complaint.findById(reviewed.complaintId))!.status, 'Resolved');
     pass('Assigned follow-up access, complaint register, stale review protection, deduplicated due reminders and required resolution');
@@ -152,13 +169,106 @@ async function main() {
     const expired = await make(); await FeedbackRequest.updateOne({ _id: expired.link._id }, { $set: { expiresAt: new Date(0) } });
     assert.equal((await pub('/form', expired.token)).status, 410);
     const lost = await make({ feedbackType: 'LOST_PROSPECT_FEEDBACK' });
-    assert.equal((await pub('/submit', lost.token, { version: 'client-experience-v1', acknowledged: true, answers: { primaryReasonCategory: 'Commercial', primaryReasonDetail: 'Fees or budget considerations', comments: 'A budget decision.' } })).status, 200);
+    assert.equal((await pub('/submit', lost.token, { version: lost.link.nativeVersion, acknowledged: true, answers: { primaryReasonCategory: 'Commercial', primaryReasonDetail: 'Fees or budget considerations', comments: 'A budget decision.' } })).status, 200);
     const positive = await make(); assert.equal((await complete(positive)).status, 200);
     const workspace = await ok('/workspace'); assert.equal(workspace.metrics.averageRating, 3.5); assert.equal(workspace.metrics.recommendationRate, 50); assert.equal(workspace.metrics.openFollowUps, 0);
     assert.equal((await ok(`/workspace?matterId=${matter._id}`)).links.length, workspace.links.length);
     pass('Replacement/revoked/expired links, separate lost-prospect questionnaire and analytics based on actual ratings');
 
+    const partner = await User.create({ name: 'Responsible Partner', email: 'partner@test.invalid', role: 'partner', passwordHash: 'fixture' });
+    await User.create({ name: 'Managing Partner', email: 'mp@test.invalid', role: 'managing_partner', passwordHash: 'fixture' });
+    await Case.updateOne({ _id: matter._id }, { $set: { 'caseAssignments.reviewer': partner.name } });
+    const mid = await make({ feedbackType: 'MID_MATTER_FEEDBACK', clientEmail: 'external@test.invalid' });
+    const respond = (item: any, answers: any) => pub('/submit', item.token, { version: item.link.nativeVersion, acknowledged: true, answers });
+    assert.equal((await respond(mid, { overallRating: 3, wouldRecommend: false })).status, 400);
+    assert.equal((await respond(mid, { overallRating: 1 })).status, 200);
+    const critical = await FeedbackResponse.findOne({ feedbackRequestId: mid.link._id });
+    assert.equal(critical?.severity, 'Critical');
+    assert.equal(String(critical?.followUp?.assignedTo), String(partner._id));
+    const notice = await Notification.findOne({ dedupeKey: 'feedback:flag:' + critical!._id });
+    assert(notice?.audienceRoles?.includes('managing_partner'));
+    assert(notice?.audienceUserIds?.map(String).includes(String(partner._id)));
+    const end = await make({ feedbackType: 'MATTER_COMPLETION_FEEDBACK' });
+    assert.equal((await respond(end, { overallRating: 5 })).status, 400);
+    assert.equal((await respond(end, { overallRating: 4, wouldRecommend: 'Maybe', wouldInstructAgain: false })).status, 200);
+    const ordinary = await FeedbackResponse.findOne({ feedbackRequestId: end.link._id });
+    assert.equal(ordinary?.wouldRecommend, 'Maybe'); assert(ordinary?.followUp?.required); assert(!ordinary?.severity);
+    assert.equal(await RedFlag.countDocuments({ feedbackRequestId: end.link._id }), 0);
+    const negative = await make({ feedbackType: 'MATTER_COMPLETION_FEEDBACK' });
+    assert.equal((await respond(negative, { overallRating: 5, wouldRecommend: false, wouldInstructAgain: 'Maybe' })).status, 200);
+    assert.equal(await RedFlag.countDocuments({ feedbackRequestId: negative.link._id }), 1);
+    pass('Specialized questionnaires, Maybe, partner routing and critical versus ordinary follow-ups');
+
+    const sampleProspect = (clientName: string) => createProspectRecord({
+      stage: 'Non-Converted', clientName, contact: { name: 'Client Sample' }, inquiryDescription: 'Test consultation',
+      responsiblePartner: String(partner._id), responsibleAssociate: String(owner._id), assignedTo: String(owner._id),
+      conversionOutcome: 'Pricing', legalServicePath: [{ id: 'a', label: 'Advice' }],
+    }, { id: String(manager._id), name: manager.name, role: manager.role, email: manager.email } as any);
+    const prospect = await sampleProspect('Prospect Sample');
+    await inviteLostProspect(prospect); await inviteLostProspect(prospect); await reconcileTerminalProspects();
+    assert.equal(await FeedbackRequest.countDocuments({ prospectId: prospect._id }), 1);
+    assert(!(await Prospect.findById(prospect._id))?.convertedToMatters);
+    const caseRows = async (actor: any, query = '?view=closed') => {
+      const response = await fetch(base + '/api/cases' + query, { headers: { Authorization: 'Bearer ' + bearer(actor) } });
+      assert.equal(response.status, 200);
+      return (await response.json() as any[]).filter(row => row.prospectNo === prospect.prospectNo || row._id === String(prospect._id));
+    };
+    assert.equal((await caseRows(manager, '')).length, 0);
+    assert.equal((await caseRows(other)).length, 0);
+    assert.equal((await caseRows(owner))[0]?.pendingLossStatus, 'Pending assessment');
+    assert.equal((await caseRows(manager)).length, 1);
+    const lossPath = '/assessments/' + prospect._id;
+    const assessment = { revision: 0, action: 'submit', avoidable: true, probability: 55, category: 'Pricing & Commercial Issues', improvement: 'Explain fees earlier.' };
+    assert.equal((await req(lossPath, assessment, other, 'PUT')).status, 403);
+    assert.equal((await req(lossPath, { ...assessment, probability: 101 }, owner, 'PUT')).status, 400);
+    await ok(lossPath, assessment, owner, 'PUT');
+    const pendingRow = (await caseRows(partner))[0];
+    assert.equal(pendingRow.pendingLossStatus, 'Awaiting approval');
+    assert(!JSON.stringify(pendingRow).includes(assessment.improvement));
+    assert.equal((await ok('/assessments', undefined, other)).length, 0);
+    assert.equal((await req(lossPath, { revision: 1, action: 'approve' }, manager, 'PUT')).status, 403);
+    await ok(lossPath, { revision: 1, action: 'return', note: 'Give a concrete example.' }, partner, 'PUT');
+    assert.equal((await caseRows(owner))[0]?.pendingLossStatus, 'Returned');
+    await ok(lossPath, { ...assessment, revision: 2 }, manager, 'PUT');
+    await ok(lossPath, { revision: 3, action: 'approve' }, partner, 'PUT');
+    assert.equal((await req(lossPath, { revision: 3, action: 'approve' }, partner, 'PUT')).status, 409);
+    const closed = (await Prospect.findById(prospect._id))?.convertedToMatters;
+    assert(closed); assert.equal((await Case.findById(closed))?.status, 'Closed');
+    const approvedRows = await caseRows(manager);
+    assert.equal(approvedRows.length, 1);
+    assert.equal(approvedRows[0]._id, String(closed));
+    assert.equal(approvedRows[0].pendingLossStatus, undefined);
+    pass('Closed Matters lists pending losses only for permitted staff and replaces each with one approved matter');
+    pass('Missing email, confidential assessment scope, correction, approval, reconciliation and single closure');
+
+    const matterData = { parties: 'Fixture', caseType: 'Transactional Cases', assignedTo: owner.name, status: 'Active',
+      clientContacts: [{ name: 'Client', email: 'another@test.invalid', isPrimary: true }] };
+    const aged = await Case.create({ ...matterData, caseNo: 'AGE-1', workflowStartDate: new Date(Date.now() - 91 * 86400000) });
+    const milestone = await Case.create({ ...matterData, caseNo: 'EVENT-1' });
+    const templateId = new mongoose.Types.ObjectId();
+    await Template.collection.insertOne({ _id: templateId, name: 'Fixture workflow', active: true, steps: [{ key: 'opinion', title: 'Issue opinion' }], stages: [] });
+    const rule = { scope: 'step', templateId: String(templateId), key: 'opinion', trigger: 'Legal Opinion Delivered' };
+    await ok('/configuration', { ...(await ok('/configuration')).settings, milestoneRules: [rule] }, manager, 'PUT');
+    await Workflow.collection.insertOne({ caseId: milestone._id, status: 'Active', templateId, steps: [{ stepKey: 'opinion', status: 'Completed', approvedAt: new Date() }] });
+    await runFeedbackAutomation(new Date(), true); await runFeedbackAutomation(new Date(), true);
+    assert.equal(await FeedbackRequest.countDocuments({ matterId: aged._id, triggerReason: '90-day check-in' }), 1);
+    assert.equal(await FeedbackRequest.countDocuments({ matterId: milestone._id, triggerReason: rule.trigger }), 1);
+    const closing = await Case.create({ ...matterData, caseNo: 'CLOSE-1' });
+    await updateCaseWorkflowProgress(closing, { status: 'Completed', steps: [] });
+    assert.equal(closing.feedbackClosurePending, true);
+    providerFails = true; await runFeedbackAutomation(); providerFails = false;
+    assert.equal((await Case.findById(closing._id))?.status, 'Active');
+    const failed = await FeedbackRequest.findOne({ matterId: closing._id });
+    assert.equal(failed?.emailStatus, 'Failed');
+    const fresh = await ok('/links/' + failed!._id + '/regenerate', {});
+    await ok('/links/' + failed!._id + '/send', { token: fresh.token });
+    await runFeedbackAutomation();
+    assert.equal((await Case.findById(closing._id))?.status, 'Closed');
+    assert(sent.every(mail => mail.to.every(to => to === 'hirwabertrand10@gmail.com')));
+    pass('Milestone and 90-day deduplication, failed delivery holds closure, successful retry closes without waiting for a reply');
+
     if (process.argv.includes('--ui')) {
+      const pendingProspect = await sampleProspect('Pending Prospect Sample');
       const { chromium } = await import('playwright');
       const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-background-networking'] });
       try {
@@ -167,7 +277,7 @@ async function main() {
         const setupRoutes = async (ctx: any) => {
           await ctx.route('**/*', async (route: any) => {
             const request = route.request(), url = new URL(request.url());
-            if (url.pathname.includes('/api/client-experience/')) return route.fulfill({ response: await route.fetch({ url: `${base}${url.pathname}${url.search}` }) });
+            if (url.pathname.includes('/api/client-experience/') || url.pathname === '/api/cases') return route.fulfill({ response: await route.fetch({ url: `${base}${url.pathname}${url.search}` }) });
             if (url.pathname.includes('/api/')) return route.fulfill({ json: url.pathname.endsWith('/notifications/unread-count') ? { unread: 0 } : [] });
             if (request.url().startsWith(base)) return route.continue();
             return route.abort();
@@ -175,8 +285,24 @@ async function main() {
         };
         await setupRoutes(context);
         await context.addInitScript(({ token, actor }: any) => { localStorage.setItem('token', token); localStorage.setItem('user', JSON.stringify(actor)); }, { token: bearer(manager), actor: { id: String(manager._id), role: manager.role, name: manager.name, email: manager.email } });
-        const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
+        context.setDefaultTimeout(60000);
+        const page = await context.newPage();
+        page.on('pageerror', error => { console.error('Workspace error', error.message); errors.push(error.message); });
+        page.on('response', response => { if (response.status() >= 400) console.error('Browser request failed', new URL(response.url()).pathname, response.status()); });
+        await page.goto(base + '/matters/closed');
+        const search = page.getByPlaceholder('Search by matter, prospect number, name or status...');
+        await search.fill(prospect.prospectNo);
+        await page.locator('tbody tr').filter({ hasText: prospect.prospectNo }).getByText('Completed', { exact: true }).waitFor();
+        assert.equal(await page.locator('tbody tr').count(), 1);
+        await search.fill(pendingProspect.prospectNo);
+        const pending = page.locator('tbody tr').filter({ hasText: pendingProspect.prospectNo });
+        await pending.getByText('Pending assessment', { exact: true }).waitFor();
+        await pending.getByRole('link', { name: /Assessment/ }).click();
+        await page.getByRole('button', { name: 'Pending Prospect Sample', exact: true }).waitFor();
+        assert.equal(new URL(page.url()).searchParams.get('prospectId'), String(pendingProspect._id));
+        pass('Browser: search Closed Matters by prospect number and open the matching assessment');
         await page.goto(`${base}/client-experience?tab=links`);
+        await page.locator('.cx-tabs').waitFor().catch(async error => { console.error('Workspace load failed', (await page.locator('body').innerText()).slice(-450)); throw error; });
         await page.getByRole('button', { name: 'Generate Feedback Link', exact: true }).first().click();
         const dialog = page.getByRole('dialog'); await dialog.getByLabel('Client or organization').fill('Browser Feedback Client');
         await dialog.getByLabel('Client email').fill('hirwabertrand10@gmail.com');
@@ -226,6 +352,42 @@ async function main() {
         await page.evaluate(() => document.documentElement.classList.add('dark'));
         await page.getByRole('button', { name: 'Feedback Links', exact: true }).click();
         await page.screenshot({ path: path.join(os.tmpdir(), 'client-experience-mobile-workspace.png'), fullPage: true });
+        for (const feedbackType of ['MID_MATTER_FEEDBACK', 'MATTER_COMPLETION_FEEDBACK', 'LOST_PROSPECT_FEEDBACK']) {
+          const generated = await make({ feedbackType });
+          await client.goto(base + '/feedback/form/' + generated.token);
+          await client.locator('#cx-comments').waitFor();
+          if (feedbackType === 'LOST_PROSPECT_FEEDBACK') {
+            assert.equal(await client.locator('#cx-reason optgroup').count(), 4);
+            assert.equal(await client.locator('#cx-reason optgroup option').count(), 11);
+            await client.locator('#cx-reason').selectOption({ label: 'Response time was too slow' });
+          } else {
+            assert.equal(await client.locator('input[name="overallRating"]').count(), 5);
+            await client.getByText('Very Satisfied', { exact: true }).click();
+            if (feedbackType === 'MATTER_COMPLETION_FEEDBACK') {
+              await client.getByText('Maybe', { exact: true }).first().click();
+              await client.getByText('No', { exact: true }).last().click();
+            } else assert.equal(await client.locator('input[name="wouldRecommend"]').count(), 0);
+          }
+          assert(await client.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+          await client.locator('input[type="checkbox"]').check();
+          await client.getByRole('button', { name: 'Submit feedback' }).click();
+          await client.getByText('Thank you for sharing.', { exact: true }).waitFor();
+        }
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await page.goto(base + '/client-experience?tab=assessments');
+        await page.getByLabel('Assessment status').selectOption('Approved');
+        await page.getByRole('button', { name: 'Prospect Sample' }).click();
+        await dialog.getByLabel('Internal reason').waitFor();
+        await page.keyboard.press('Escape');
+        await page.locator('.cx-tabs').getByRole('button', { name: /^Red Flags/ }).click();
+        await page.locator('.cx-table .cx-overdue').first().waitFor();
+        await page.locator('.cx-tabs').getByRole('button', { name: 'Analytics' }).click();
+        for (const format of ['PDF', 'Excel']) {
+          const download = page.waitForEvent('download');
+          await page.getByRole('button', { name: format, exact: true }).click();
+          assert.match((await download).suggestedFilename(), /\.(pdf|xlsx)$/);
+        }
+        pass('Browser: mobile specialist forms, approved assessment, Red Flags, analytics PDF and Excel');
         assert.deepEqual(errors, []);
         pass('Browser: generate/email, mobile form, saved draft, submit/confirmation, actual No response, review, PDF, settings and dark mode');
         console.log(`Screenshots: ${path.join(os.tmpdir(), 'client-experience-workspace.png')} | ${path.join(os.tmpdir(), 'client-experience-mobile-form.png')}`);

@@ -154,7 +154,7 @@ export default function IndependentTaskDetail({ userRole }: IndependentTaskDetai
   usePageTitle(task ? `${task.taskNumber} • Independent Tasks` : 'Independent Task Detail');
 
   const canEdit = Boolean(
-    task && !['Closed', 'Cancelled'].includes(task.status) && (isAdmin || currentUser?.name === task.createdBy || currentUser?.name === task.assignee || currentUser?.name === task.supervisor)
+    task && !task.feedbackResponseId && !['Closed', 'Cancelled'].includes(task.status) && (isAdmin || currentUser?.name === task.createdBy || currentUser?.name === task.assignee || currentUser?.name === task.supervisor)
   );
   const canAct = Boolean(
     task && (isAdmin || currentUser?.name === task.assignee || currentUser?.name === task.supervisor)
@@ -231,7 +231,7 @@ export default function IndependentTaskDetail({ userRole }: IndependentTaskDetai
   const allowedTransitions = useMemo(() => {
     if (!task) return [];
     if (['Closed', 'Cancelled'].includes(task.status)) return [];
-    if (task.caseRole) return [];
+    if (task.caseRole || task.feedbackResponseId) return [];
     if (isAdmin) {
       return WORKFLOW_STATUSES.filter((status) => status !== task.status && !(status === 'Closed' && task.status !== 'Completed'));
     }
@@ -426,7 +426,8 @@ export default function IndependentTaskDetail({ userRole }: IndependentTaskDetai
     } catch (error: any) { toast.error(error.message || 'Failed to save progress.'); }
     finally { setProgressSaving(false); }
   };
-  const primaryAction = canStart
+  const primaryAction = task?.feedbackResponseId ?
+    <button className="it-button it-primary" onClick={() => navigate('/client-experience?tab=flags&response=' + task.feedbackResponseId)}>Review Red Flag</button> : canStart
     ? <button className="it-button it-primary" disabled={busy} onClick={startDelegatedWork}>{busy ? <Loader2 className="it-spin" /> : <CheckCircle2 />}Start Work</button>
     : canSubmit ? <button className="it-button it-primary" disabled={busy} onClick={performCaseLifecycle}>{busy ? <Loader2 className="it-spin" /> : <Send />}{caseLifecycleLabel}</button>
       : standardNext && canAct ? <button className="it-button it-primary" disabled={busy} onClick={() => handleTransition(standardNext)}><CheckCircle2 />{getTransitionLabel(standardNext)}</button> : null;
@@ -497,7 +498,7 @@ export default function IndependentTaskDetail({ userRole }: IndependentTaskDetai
           <DropdownMenuItem onSelect={() => void refreshTask()}><RefreshCw />Refresh task</DropdownMenuItem><DropdownMenuItem onSelect={() => switchTab('activity')}><History />View activity history</DropdownMenuItem>
           {!delegated && !locked && canAct && allowedTransitions.filter((next) => next !== standardNext && next !== 'Cancelled').map((next) => <DropdownMenuItem key={next} disabled={busy} onSelect={() => void handleTransition(next)}>{getTransitionLabel(next)}</DropdownMenuItem>)}
         </DropdownMenuContent></DropdownMenu>
-        {canDeleteIndependentTask(task, { ...currentUser, role: userRole }) && <button type="button" className="it-button it-delete-button" disabled={busy} onClick={() => void deleteTaskRecord()}><Trash2 />Delete Task</button>}
+        {!task.feedbackResponseId && canDeleteIndependentTask(task, { ...currentUser, role: userRole }) && <button type="button" className="it-button it-delete-button" disabled={busy} onClick={() => void deleteTaskRecord()}><Trash2 />Delete Task</button>}
         {canComment && <button className="it-button" disabled={busy} onClick={() => void saveProgress()}>{progressSaving ? <Loader2 className="it-spin" /> : <Save />}Save Progress</button>}{primaryAction}
       </div></div>
       <div className="it-header-meta"><span className="it-badge" data-tone={delegated ? 'green' : 'neutral'}>{delegated ? <UsersRound /> : <ClipboardList />}{delegated ? 'Delegated Case Work' : 'Independent Task'}</span><span>Task Ref: {task.taskNumber}</span>{badge(displayStatus)}<span className="it-badge" data-tone={['Critical', 'High'].includes(task.priority) ? 'amber' : 'neutral'}>{task.priority} Priority</span><span className="it-due-inline"><CalendarDays />Due {formatDeadlineDateTime(task.dueDate)}</span></div>

@@ -1,3 +1,4 @@
+import { feedbackRecipient, feedbackTestMode } from '../config/feedbackDelivery';
 import { randomUUID } from 'node:crypto';
 import { Types } from 'mongoose';
 import EmailDelivery from '../models/emailDeliveryModel';
@@ -29,6 +30,7 @@ export const queueWorkflowCompletionEmail = async (caseId: string, stepKey: stri
 };
 
 export const queueNotificationEmail = async (notification: any) => {
+  if (feedbackTestMode() && notification.dedupeKey?.startsWith('feedback:')) return;
   // Intake sends its complete summary and receipt through its transactional outbox.
   if (notification.type === 'INTAKE_SUBMISSION' && notification.dedupeKey?.startsWith('intake:')) return;
   const category = categoryForType(notification.type);
@@ -115,7 +117,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
       delivery.subject = content.subject; delivery.html = content.html;
       await EmailDelivery.updateOne(filter, { $set: { ...content, firstAttemptAt: now, preparedNotificationIds: members.map(member => member._id) } });
     } else await EmailDelivery.updateOne(filter, { $set: { firstAttemptAt: delivery.firstAttemptAt || now } });
-    const result = await sendEmailResend([delivery.to], delivery.subject, delivery.html, { idempotencyKey: `notification/${delivery._id}` });
+    const result = await sendEmailResend([feedback ? feedbackRecipient(delivery.to) : delivery.to], delivery.subject, delivery.html, { idempotencyKey: `notification/${delivery._id}` });
     if (result.ok) await EmailDelivery.updateOne(filter, { $set: { status: 'sent', providerId: result.id, lastCode: '', lastError: '' }, $unset: { leaseUntil: 1, claimId: 1 } });
     else {
       const retry = result.retryable && delivery.attempts < 5;

@@ -1,3 +1,4 @@
+import { feedbackRequest } from '../../services/feedbackPortalService';
 import { getDashboardSection } from '../../services/dashboardBootstrap';
 import { isActiveMatter, isCompletedMatter } from '../../utils/matterLifecycle';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -466,6 +467,12 @@ function EmptyState({ label = NA }: { label?: string }) {
 }
 
 export default function ManagingPartnerDashboard() {
+  const [experience, setExperience] = useState<{ flags: number; overdue: number; approvals: number; closures: number }>();
+  useEffect(() => {
+    let active = true;
+    feedbackRequest('/alerts').then(value => { if (active) setExperience(value); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sources, setSources] = useState<SourceState>(emptySources);
@@ -780,6 +787,14 @@ export default function ManagingPartnerDashboard() {
     <div className="mp-dashboard">
       {error ? <div className="mp-error">{error}</div> : null}
 
+      {experience && (experience.flags + experience.approvals + experience.closures > 0) && (
+        <div className="mb-4 flex flex-wrap items-center gap-4 rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm dark:border-gray-700 dark:bg-gray-800">
+          <strong>Client Experience</strong>
+          <a className="font-medium text-red-600 hover:underline" href="/client-experience?tab=flags">{experience.flags} open Red Flags / {experience.overdue} overdue</a>
+          <a className="hover:underline" href="/client-experience?tab=assessments">{experience.approvals} awaiting approval</a>
+          <a className="hover:underline" href="/client-experience?tab=links">{experience.closures} pending completion invitations</a>
+        </div>
+      )}
       <div className="mp-metrics-grid">
         <MetricCard
           title="Active Matters"

@@ -57,7 +57,7 @@ export const runReminderScan = async (now = new Date()) => {
     const due = resolveDeadlineDateTime(task.dueDate);
     if (due) await remind({ key: `TASK:${task._id}`, due, priority: task.priority, owner: task.assignee, title: `${task.taskNo}: ${task.title}`, link: `/cases/${task.caseId}?tab=case-management`, caseId: String(task.caseId), taskId: String(task._id) });
   }
-  for (const task of await IndependentTask.find({ status: { $nin: ['Completed', 'Closed', 'Cancelled', 'Awaiting Review'] } }).lean()) {
+  for (const task of await IndependentTask.find({ feedbackResponseId: { $exists: false }, status: { $nin: ['Completed', 'Closed', 'Cancelled', 'Awaiting Review'] } }).lean()) {
     if (!taskIsOpen(task) || (task.relatedMatterId && !matterIsOpen(matterMap.get(String(task.relatedMatterId))))) continue;
     const due = resolveDeadlineDateTime(task.dueDate);
     if (due) await remind({ key: `INDEPENDENT:${task._id}`, due, priority: task.priority, owner: task.assignee, title: `${task.taskNumber}: ${task.title}`, link: `/matters/independent-tasks/${task._id}`, taskId: String(task._id), ...(task.relatedMatterId ? { caseId: String(task.relatedMatterId) } : {}) });
@@ -97,8 +97,10 @@ export const startReminderScheduler = () => {
   const scan = async () => {
     if (scanning || mongoose.connection.readyState !== 1) return;
     scanning = true;
-    try { await pruneFirmActivity(); await runReminderScan(); await runBusinessReminders(); await runPettyCashDigest(); await runClientFeedbackReminders(); }
+    try { await pruneFirmActivity(); await runReminderScan(); await runBusinessReminders(); await runPettyCashDigest(); }
     catch (error: any) { console.error('[reminders] scan failed', error?.message); }
+    try { await runClientFeedbackReminders(); }
+    catch (error: any) { console.error('[client-experience] automation scan failed', error?.name); }
     finally { scanning = false; }
   };
   let delivering = false;

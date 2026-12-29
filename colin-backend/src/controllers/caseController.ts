@@ -38,6 +38,8 @@ import {
 } from '../utils/caseAssignments';
 import { buildCaseAssignmentHandovers } from '../utils/caseAssignmentContinuity';
 import { linkCaseToRetainer } from '../services/retainerService';
+import { isCompletedMatter as isClosedRecord } from '../utils/matterLifecycle';
+import { canConfigureFeedback } from '../modules/clientExperience/services/feedbackPortalService';
 
 const actorFromReq = (req: AuthRequest) => ({
   actorName: req.user?.name || 'System',
@@ -397,13 +399,44 @@ const CASE_LIST_PROJECTION = {
   estimatedDuration: 0,
 } as const;
 
+// Only the Closed Matters view includes prospects awaiting a decision. They
+// remain prospects until approval, so they never enter case counts or billing.
+const caseListResult = async (req: AuthRequest, cases: any[]) => {
+  if (req.query.view !== 'closed') return withWorkflowPendingCounts(cases);
+  const closed = cases.filter(isClosedRecord);
+  const pendingScope = canConfigureFeedback(req) ? {} : {
+    $or: [{ responsiblePartner: req.user!.id }, { responsibleAssociate: req.user!.id }],
+  };
+  const losses = await Prospect.find({
+    stage: 'Non-Converted',
+    $or: [
+      { convertedToMatters: null, lossReviewStatus: { $in: ['Pending assessment', 'Awaiting approval', 'Returned'] }, ...pendingScope },
+      { convertedToMatters: { $in: closed.map(c => c._id) } },
+    ],
+  }).select('prospectNo clientName responsiblePartner responsibleAssociate createdAt stageCompletedAt lossReviewStatus convertedToMatters')
+    .sort({ stageCompletedAt: -1, _id: -1 }).lean();
+  const pending = losses.filter(p => !p.convertedToMatters);
+  const approved = new Map(losses.filter(p => p.convertedToMatters).map(p => [String(p.convertedToMatters), p.prospectNo]));
+  const staffIds = pending.flatMap(p => [p.responsibleAssociate, p.responsiblePartner]).filter((id): id is mongoose.Types.ObjectId => !!id);
+  const users = staffIds.length ? await User.find({ _id: { $in: staffIds } }).select('name').lean() : [];
+  const names = new Map(users.map(u => [String(u._id), u.name]));
+  return [
+    ...pending.map(p => ({
+      _id: p._id, caseNo: p.prospectNo, prospectNo: p.prospectNo, parties: p.clientName,
+      pendingLossStatus: p.lossReviewStatus, createdAt: p.createdAt,
+      assignedTo: [names.get(String(p.responsibleAssociate)), names.get(String(p.responsiblePartner))].filter(Boolean).join(' / '),
+    })),
+    ...closed.map(c => ({ ...c, prospectNo: approved.get(String(c._id)) })),
+  ];
+};
+
 export const getAllCases = async (req: AuthRequest, res: Response) => {
   try {
     const role = req.user?.role;
 
     if (isAdminCaseRole(role)) {
       const cases = await Case.find({}, CASE_LIST_PROJECTION).sort({ updatedAt: -1 }).lean();
-      return res.json(await withWorkflowPendingCounts(cases));
+      return res.json(await caseListResult(req, cases));
     }
 
     const me = (req.user?.name || '').trim();
@@ -454,7 +487,7 @@ export const getAllCases = async (req: AuthRequest, res: Response) => {
 
     const map = new Map<string, any>();
     [...assignedCases, ...(isIntern ? [] : taskCases), ...yellowCases].forEach((c: any) => map.set(String(c._id), c));
-    return res.json(await withWorkflowPendingCounts(Array.from(map.values())));
+    return res.json(await caseListResult(req, Array.from(map.values())));
   } catch {
     return res.status(500).json({ message: 'Failed to fetch cases.' });
   }
@@ -534,6 +567,11 @@ export const createCase = async (req: AuthRequest, res: Response) => {
             },
           }),
     });
+
+    newCase.set({ feedbackClosurePending: undefined, feedbackClosureAt: undefined });
+    if (newCase.matterTiming !== 'historical' && ['closed', 'completed'].includes(String(newCase.status).trim().toLowerCase())) {
+      return res.status(400).json({ message: 'Complete the workflow or send completion feedback before closing a new matter.' });
+    }
 
     // Normalize billing settings if provided — currency is always forced to RWF.
     const bs = (req.body as any)?.billingSettings;
@@ -1241,7 +1279,15 @@ export const updateCase = async (req: AuthRequest, res: Response) => {
     // to submit an old workflowProgress object and overwrite the live state.
     delete updatePayload.workflowProgress;
     delete updatePayload.workflowInstanceId;
+    delete updatePayload.feedbackClosurePending;
+    delete updatePayload.feedbackClosureAt;
+    if (before.feedbackClosurePending && (didChangeTemplate || didChangeStartDate)) return res.status(409).json({ message: 'Complete the feedback invitation or reopen the final action first.' });
     if (isCompletedMatter) delete updatePayload.status;
+    else if (['closed', 'completed'].includes(requestedStatus.toLowerCase())) {
+      updatePayload.feedbackClosurePending = true;
+      updatePayload.feedbackClosureAt = before.feedbackClosureAt || new Date();
+      delete updatePayload.status;
+    }
     if (nextAssignments) {
       updatePayload.caseAssignments = nextAssignments;
       updatePayload.assignedTo = buildCaseAssignedToDisplay({
@@ -1360,8 +1406,8 @@ export const updateCase = async (req: AuthRequest, res: Response) => {
 
     const changes: string[] = [];
     if (before) {
-      if (req.body.status && req.body.status !== before.status)
-        changes.push(`Status: ${before.status} → ${req.body.status}`);
+      if (!before.feedbackClosurePending && updated.feedbackClosurePending) changes.push('Closure requested. Completion feedback invitation pending.');
+      else if (before.status !== updated.status) changes.push(`Status: ${before.status} to ${updated.status}`);
       if (req.body.priority && req.body.priority !== before.priority)
         changes.push(`Priority: ${before.priority} → ${req.body.priority}`);
       if (req.body.assignedTo && req.body.assignedTo !== before.assignedTo)

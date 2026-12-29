@@ -4,6 +4,9 @@ export type FeedbackRequestStatus = 'Draft' | 'Pending' | 'Sending' | 'Sent' | '
 export type FeedbackResponseSource = 'Google Forms' | 'Future Native Survey' | 'Native Survey' | 'API';
 
 export interface IFeedbackRequest extends Document {
+  automationKey?: string;
+  triggerReason?: string;
+  sharedAt?: Date;
   nativeVersion?: string;
   clientName?: string;
   matterLabel?: string;
@@ -46,6 +49,9 @@ export interface IFeedbackRequest extends Document {
 
 const FeedbackRequestSchema = new Schema<IFeedbackRequest>(
   {
+    automationKey: { type: String, unique: true, sparse: true },
+    triggerReason: String,
+    sharedAt: Date,
     nativeVersion: { type: String, index: true },
     clientName: { type: String, trim: true },
     matterLabel: { type: String, trim: true },
@@ -86,6 +92,7 @@ const FeedbackRequestSchema = new Schema<IFeedbackRequest>(
   { timestamps: true }
 );
 
+FeedbackRequestSchema.index({ feedbackType: 1, matterId: 1, createdAt: -1 });
 FeedbackRequestSchema.index({ tokenHash: 1 }, { unique: true, partialFilterExpression: { tokenHash: { $type: 'string' } } });
 
 export default mongoose.model<IFeedbackRequest>('FeedbackRequest', FeedbackRequestSchema);

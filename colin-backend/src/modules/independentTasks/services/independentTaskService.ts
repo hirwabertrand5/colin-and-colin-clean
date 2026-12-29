@@ -1157,6 +1157,7 @@ export const independentTaskService = {
 
   async updateTask(taskId: string, payload: any, req: AuthRequest) {
     const task = await assertTaskExists(taskId);
+    if (task.feedbackResponseId) throw new Error('Manage this task in Client Experience under Red Flags.');
     const notificationBefore = task.toObject();
     await assertCanEdit(req, task);
     if (additionalKeyActionsFrom(payload.additionalKeyActions).length) {
@@ -1351,6 +1352,7 @@ export const independentTaskService = {
 
   async transitionTask(taskId: string, nextStatus: IndependentTaskStatus, req: AuthRequest) {
     const task = await assertTaskExists(taskId);
+    if (task.feedbackResponseId) throw new Error('Manage this task in Client Experience under Red Flags.');
     await assertCanTransition(req, task, nextStatus);
 
     if (nextStatus === 'Completed' && task.status === 'Completed') {
@@ -1560,6 +1562,7 @@ export const independentTaskService = {
 
   async deleteTask(taskId: string, req: AuthRequest) {
     const task = await assertTaskExists(taskId);
+    if (task.feedbackResponseId) throw new Error('Manage this task in Client Experience under Red Flags.');
     await assertCanDelete(req, task);
     // An untouched task can be removed completely. Any Key Action reservation
     // is released first so another authorized contributor may claim it.

@@ -1,3 +1,4 @@
+import { feedbackRecipient } from '../../../config/feedbackDelivery';
 import crypto from 'crypto';
 import type { IFeedbackRequest } from '../../../models/clientExperience/feedbackRequestModel';
 import FeedbackRequest from '../../../models/clientExperience/feedbackRequestModel';
@@ -90,7 +91,7 @@ export const feedbackDeliveryService = {
     await FeedbackRequest.findByIdAndUpdate(requestDoc._id, { status: 'Sending', googleFormUrl: surveyUrl });
 
     const emailHtml = buildEmailHtml({ clientName: requestPayload.clientEmail, surveyUrl, requestNumber });
-    const emailResult = await sendEmailResend([requestPayload.clientEmail], 'We Value Your Feedback', emailHtml);
+    const emailResult = await sendEmailResend([feedbackRecipient(requestPayload.clientEmail)], 'We Value Your Feedback', emailHtml);
 
     if (!emailResult.ok) {
       await FeedbackRequest.findByIdAndUpdate(requestDoc._id, { status: 'Email Failed' });
@@ -143,7 +144,7 @@ export const feedbackDeliveryService = {
       throw new Error('The selected feedback template does not have a survey configuration.');
     }
 
-    const emailResult = await sendEmailResend([request.clientEmail || ''], 'We Value Your Feedback', buildEmailHtml({ clientName: request.clientEmail || 'Client', surveyUrl, requestNumber: request.requestNumber }));
+    const emailResult = await sendEmailResend([feedbackRecipient(request.clientEmail || '')], 'We Value Your Feedback', buildEmailHtml({ clientName: request.clientEmail || 'Client', surveyUrl, requestNumber: request.requestNumber }));
     if (!emailResult.ok) {
       throw new Error(emailResult.error || 'The email could not be delivered.');
     }

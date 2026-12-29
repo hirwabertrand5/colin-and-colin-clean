@@ -2,7 +2,6 @@ import express from 'express';
 import { authenticate, authorize } from '../middleware/authMiddleware';
 import feedbackPortal from './feedbackPortal';
 import {
-  createAssessment,
   createRequest,
   createTemplate,
   getAssessment,
@@ -32,8 +31,8 @@ router.post('/request/:id/resend', authenticate, authorize(clientExperienceRoles
 router.put('/request/:id', authenticate, authorize(clientExperienceRoles), updateRequest);
 
 router.get('/responses', authenticate, authorize(clientExperienceRoles), listResponses);
-router.get('/assessment/:id', authenticate, authorize(clientExperienceRoles), getAssessment);
-router.post('/assessment', authenticate, authorize(clientExperienceRoles), createAssessment);
+router.get('/assessment/:id', authenticate, authorize(['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant']), getAssessment);
+router.post('/assessment', authenticate, (_req, res) => res.status(410).json({ message: 'Submit the assessment from Internal Assessments in Client Experience.' }));
 
 router.get('/redflags', authenticate, authorize(['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant']), listRedFlags);
 router.get('/complaints', authenticate, authorize(['managing_director', 'managing_partner', 'executive_managing_partner', 'executive_assistant', 'senior_executive_assistant']), listComplaints);

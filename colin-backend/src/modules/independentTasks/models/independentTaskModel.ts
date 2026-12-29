@@ -19,6 +19,8 @@ export type IndependentTaskStatus =
   | 'Cancelled';
 
 export interface IIndependentTask extends Document {
+  feedbackResponseId?: mongoose.Types.ObjectId;
+  feedbackDueAt?: Date;
   taskNumber: string;
   title: string;
   description?: string;
@@ -68,6 +70,8 @@ export interface IIndependentTask extends Document {
 
 const IndependentTaskSchema = new Schema<IIndependentTask>(
   {
+    feedbackResponseId: { type: Schema.Types.ObjectId, unique: true, sparse: true },
+    feedbackDueAt: Date,
     taskNumber: { type: String, required: true, unique: true, index: true, trim: true },
     title: { type: String, required: true, trim: true },
     description: { type: String },
