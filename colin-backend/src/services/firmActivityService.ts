@@ -77,7 +77,15 @@ export async function backfillFirmActivity(source: Model<any>, now = new Date())
   // Resolve legacy name-only records on the copy, leaving dashboard source records untouched.
   await withAuditActorCache(async () => {
     let batch: any[] = [];
-    for await (const row of source.find({ createdAt: { $gte: firmActivityCutoff(now), $lte: now } }).lean().cursor({ batchSize: 300 })) {
+    // Recover missed copies after a restart without resending the retained
+    // history to MongoDB. The unique sourceId still protects concurrent writes.
+    const missing = source.aggregate([
+      { $match: { createdAt: { $gte: firmActivityCutoff(now), $lte: now } } },
+      { $lookup: { from: FirmStaffActivity.collection.name, localField: '_id', foreignField: 'sourceId', as: 'copies' } },
+      { $match: { 'copies.0': { $exists: false } } },
+      { $unset: 'copies' },
+    ]).cursor({ batchSize: 300 });
+    for await (const row of missing) {
       await assignAuditActor(row);
       batch.push(row);
       if (batch.length >= 300) { await captureFirmActivity(batch, null, now); batch = []; }

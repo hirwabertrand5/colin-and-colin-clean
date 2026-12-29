@@ -170,13 +170,21 @@ export const getAllCases = async (): Promise<CaseData[]> => {
   return res.json();
 };
 
+export const getMatterTable = async (view: 'active' | 'temporarily-closed'): Promise<CaseData[]> => {
+  const res = await fetch(`${API_URL}/cases?view=${view}`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  });
+  if (!res.ok) throw new Error((await res.json()).message || 'Failed to fetch cases');
+  return res.json();
+};
+
 export type ClosedMatterRow = Partial<CaseData> & Pick<CaseData, 'caseNo' | 'parties' | 'assignedTo'> & {
   prospectNo?: string;
   pendingLossStatus?: 'Pending assessment' | 'Awaiting approval' | 'Returned';
 };
 
 export const getClosedMatters = async (): Promise<ClosedMatterRow[]> => {
-  const res = await fetch(`${API_URL}/cases?view=closed`, {
+  const res = await fetch(`${API_URL}/cases?view=closed&compact=1`, {
     headers: { Authorization: `Bearer ${getToken()}` },
     cache: 'no-store',
   });

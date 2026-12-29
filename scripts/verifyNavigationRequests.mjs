@@ -1,7 +1,45 @@
 import assert from 'node:assert/strict';
+import { startVisibleRefresh } from '../src/services/visibleRefresh.ts';
 import { navigationFetch, prepareNavigationRequest, clearNavigationRequests, getDataRevision, subscribeDataChanges } from '../src/services/navigationRequest.ts';
 
 const native = globalThis.fetch;
+// Simulate browser visibility without waiting for real 30-second intervals.
+const intervals = new Map();
+let timerId = 0;
+globalThis.window = Object.assign(new EventTarget(), {
+  setInterval(fn, delay) { assert.equal(delay, 30000); intervals.set(++timerId, fn); return timerId; },
+  clearInterval(id) { intervals.delete(id); },
+});
+globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+try {
+  let refreshes = 0;
+  const stop = startVisibleRefresh(() => refreshes++);
+  assert.equal(intervals.size, 1);
+  const tick = [...intervals.values()][0];
+  tick();
+  assert.equal(refreshes, 1);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(intervals.size, 0);
+  tick(); // A previously queued callback may still run after clearInterval.
+  window.dispatchEvent(new Event('focus'));
+  assert.equal(refreshes, 1);
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('focus'));
+  assert.equal(refreshes, 2);
+  assert.equal(intervals.size, 1);
+  window.dispatchEvent(new Event('focus'));
+  assert.equal(refreshes, 3, 'A separate focus must still recheck the current data');
+  stop();
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(refreshes, 3);
+  assert.equal(intervals.size, 0);
+  console.log('PASS: foreground interval, hidden-tab suspension, one catch-up refresh and cleanup.');
+} finally {
+  delete globalThis.document;
+  delete globalThis.window;
+}
 const auth = { headers: { Authorization: 'Bearer account-a' } };
 let calls = 0;
 let version = 1;

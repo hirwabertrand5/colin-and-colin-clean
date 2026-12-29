@@ -1,9 +1,10 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeDataChanges } from '../../services/navigationRequest';
+import { startVisibleRefresh } from '../../services/visibleRefresh';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Briefcase, ArrowUpDown, ShieldQuestion, Loader2 } from 'lucide-react';
 import { UserRole } from '../../App';
-import { getAllCases, deleteCase, CaseData, requestTakeCase } from '../../services/caseService';
+import { getMatterTable, deleteCase, CaseData, requestTakeCase } from '../../services/caseService';
 import usePageTitle from '../../hooks/usePageTitle';
 import { isActiveMatter, isTemporarilyClosedMatter } from '../../utils/matterLifecycle';
 import {
@@ -104,15 +105,14 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
   useEffect(() => {
     void loadCases();
     let timer: number | undefined;
-    const refresh = () => { void loadCases(true); };
+    const refresh = () => { if (!document.hidden) void loadCases(true); };
     const unsubscribe = subscribeDataChanges(() => {
       loadId.current++;
       window.clearTimeout(timer);
       timer = window.setTimeout(refresh, 150);
     });
-    const interval = window.setInterval(refresh, 30000);
-    window.addEventListener('focus', refresh);
-    return () => { loadId.current++; unsubscribe(); window.clearTimeout(timer); window.clearInterval(interval); window.removeEventListener('focus', refresh); };
+    const stopRefresh = startVisibleRefresh(refresh);
+    return () => { loadId.current++; unsubscribe(); window.clearTimeout(timer); stopRefresh(); };
     // eslint-disable-next-line
   }, [mode]);
 
@@ -121,7 +121,7 @@ export default function CaseList({ userRole, mode = 'active' }: CaseListProps) {
     if (!quiet) setLoading(true);
     setError('');
     try {
-      const data = await getAllCases();
+      const data = await getMatterTable(isTemporaryClosedMode ? 'temporarily-closed' : 'active');
       if (request !== loadId.current) return;
       const active = (data || []).filter(isTemporaryClosedMode ? isTemporarilyClosedMatter : isActiveMatter);
       setCases(active);

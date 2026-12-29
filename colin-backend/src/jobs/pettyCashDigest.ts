@@ -11,6 +11,8 @@ export const runPettyCashDigest = async (now = new Date()) => {
   const day = localDateKey(now);
   // Send the previous complete calendar day, even after a restart later today.
   const yesterday = localDateKey(new Date(now.getTime() - 86400000));
+  const dedupeKey = `PETTY_CASH_DIGEST:${day}:${yesterday}`;
+  if (await Notification.exists({ dedupeKey, emailQueueState: 'complete' })) return;
   const rows = await Notification.find({ type: { $in: ['PETTY_CASH_EXPENSE', 'PETTY_CASH_REFUND'] }, createdAt: { $gte: new Date(now.getTime() - 72 * 3600000), $lte: now } }).sort({ createdAt: 1 }).lean();
   const yesterdayRows = rows.filter(row => localDateKey(row.createdAt) === yesterday);
   if (!yesterdayRows.length) return;
@@ -20,5 +22,5 @@ export const runPettyCashDigest = async (now = new Date()) => {
   const balances = funds.map(fund => `${fund.name} — current balance RWF ${Number(fund.remainingAmount).toLocaleString('en-GB')}`);
   await createNotification({ type: 'PETTY_CASH_DIGEST', title: `Petty cash daily summary — ${yesterday}`,
     message: `${yesterdayRows.length} recorded activity item(s) for ${yesterday}.\n\n${lines.join('\n\n')}\n\n${balances.join('\n')}`,
-    audienceRoles: ['managing_director', 'executive_assistant'], link: '/petty-cash', dedupeKey: `PETTY_CASH_DIGEST:${day}:${yesterday}` });
+    audienceRoles: ['managing_director', 'executive_assistant'], link: '/petty-cash', dedupeKey });
 };

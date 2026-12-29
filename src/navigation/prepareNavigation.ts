@@ -4,9 +4,9 @@ import { prepareNavigationRequest } from '../services/navigationRequest';
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const financeRoles = ['managing_director', 'executive_assistant'];
 
-export function navigationReads(page: PageModule, role: string): string[] {
+export function navigationReads(page: PageModule, role: string, href = ''): string[] {
   switch (page) {
-    case 'CaseList': case 'ClosedCases': return ['/cases'];
+    case 'CaseList': return [`/cases?view=${href.split('?')[0].includes('/temporarily-closed') ? 'temporarily-closed' : 'active'}`];
     case 'TaskBoard': case 'TaskManagementPage': return ['/tasks', '/cases'];
     case 'MatterFinancialStatusPage': return ['/cases', '/invoices', '/tasks'];
     case 'PeopleCapacityPage': return ['/users/staff?includeInactive=true', '/cases', '/reports/firm?range=monthly&basis=paymentDate'];
@@ -25,11 +25,9 @@ export function navigationReads(page: PageModule, role: string): string[] {
     case 'UserManagement': return ['/users'];
     case 'PettyCashDashboard': return ['/petty-cash/funds/active', '/petty-cash/funds', '/cases', '/users'];
     case 'Settings': return ['/notifications/preferences/me', '/workflows/templates'];
-    case 'NotificationCenter': return ['/notifications?filter=all'];
     case 'CreateCase': return ['/users/assignment-options', '/workflows/templates/active'];
-    case 'ManagingPartnerDashboard': return ['/cases', '/tasks'];
-    case 'ExecutiveAssistantDashboard': return ['/dashboard/executive-assistant'];
-    case 'AssociateDashboard': return ['/dashboard/staff-summary'];
+    // Dashboards stream a single bootstrap request. Notifications and Closed
+    // Matters issue their own no-store requests and cannot use a prepared read.
     default: return [];
   }
 }
@@ -65,7 +63,7 @@ export function prepareNavigation(href: string, includeData = true) {
   void pageModules[page]().catch(() => {});
   if (!includeData) return;
   const intent = ++newestIntent;
-  const paths = navigationReads(page, role);
+  const paths = navigationReads(page, role, href);
   queuedReads = paths.map(path => ({ intent,
     run: () => localStorage.getItem('token') === token
       ? prepareNavigationRequest(`${API.replace(/\/$/, '')}${path}`, { headers: { Authorization: `Bearer ${token}` } })

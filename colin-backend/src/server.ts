@@ -19,6 +19,7 @@ import FeedbackResponse from './models/clientExperience/feedbackResponseModel';
 import { enforceAuditRetention } from './utils/auditRetention';
 import FirmStaffActivity, { FirmReportState } from './models/firmStaffActivityModel';
 import { backfillFirmActivity } from './services/firmActivityService';
+import { startBandwidthSummary } from './services/bandwidthMetrics';
 
 const PORT = process.env.PORT || 5000;
 
@@ -58,6 +59,7 @@ connectDB().then(async () => {
 
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
+    startBandwidthSummary();
     startReminderScheduler();
   });
 });

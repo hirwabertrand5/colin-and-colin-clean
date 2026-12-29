@@ -38,7 +38,7 @@ import {
 } from '../utils/caseAssignments';
 import { buildCaseAssignmentHandovers } from '../utils/caseAssignmentContinuity';
 import { linkCaseToRetainer } from '../services/retainerService';
-import { isCompletedMatter as isClosedRecord } from '../utils/matterLifecycle';
+import { isActiveMatter, isCompletedMatter as isClosedRecord, isTemporarilyClosedMatter } from '../utils/matterLifecycle';
 import { canConfigureFeedback } from '../modules/clientExperience/services/feedbackPortalService';
 
 const actorFromReq = (req: AuthRequest) => ({
@@ -399,9 +399,24 @@ const CASE_LIST_PROJECTION = {
   estimatedDuration: 0,
 } as const;
 
+// Only the matter tables request these fields. Dashboard, report and legacy
+// callers continue to receive the ordinary /cases representation.
+const MATTER_TABLE_PROJECTION = {
+  caseNo: 1, parties: 1, assignedTo: 1, caseAssignments: 1, status: 1, createdAt: 1,
+  workflow: 1, matterType: 1, caseType: 1, 'legalServicePath.label': 1, workflowStartDate: 1,
+  'takeRequestState.status': 1, 'takeRequestState.lockExpiresAt': 1,
+  'workflowProgress.status': 1, 'workflowProgress.currentStepKey': 1,
+  'workflowProgress.currentStepTitle': 1, 'workflowProgress.currentStepStartAt': 1,
+  'workflowProgress.currentStepDueAt': 1, 'workflowProgress.nextDueAt': 1,
+  'workflowProgress.currentStepExtension': 1, 'workflowProgress.plannedValue': 1,
+  'workflowProgress.completedValue': 1,
+} as const;
+
 // Only the Closed Matters view includes prospects awaiting a decision. They
 // remain prospects until approval, so they never enter case counts or billing.
 const caseListResult = async (req: AuthRequest, cases: any[]) => {
+  if (req.query.view === 'active') return withWorkflowPendingCounts(cases.filter(isActiveMatter));
+  if (req.query.view === 'temporarily-closed') return withWorkflowPendingCounts(cases.filter(isTemporarilyClosedMatter));
   if (req.query.view !== 'closed') return withWorkflowPendingCounts(cases);
   const closed = cases.filter(isClosedRecord);
   const pendingScope = canConfigureFeedback(req) ? {} : {
@@ -433,9 +448,15 @@ const caseListResult = async (req: AuthRequest, cases: any[]) => {
 export const getAllCases = async (req: AuthRequest, res: Response) => {
   try {
     const role = req.user?.role;
+    const table = req.query.view === 'active' || req.query.view === 'temporarily-closed' ||
+      (req.query.view === 'closed' && req.query.compact === '1');
+    const projection = table ? MATTER_TABLE_PROJECTION : CASE_LIST_PROJECTION;
+    // Recheck permissions, time-sensitive visibility and pending counts on
+    // every read. Express sends a bodyless 304 for a matching private ETag.
+    if (table) res.vary('Authorization').set('Cache-Control', 'private, no-cache, must-revalidate');
 
     if (isAdminCaseRole(role)) {
-      const cases = await Case.find({}, CASE_LIST_PROJECTION).sort({ updatedAt: -1 }).lean();
+      const cases = await Case.find({}, projection).sort({ updatedAt: -1 }).lean();
       return res.json(await caseListResult(req, cases));
     }
 
@@ -458,26 +479,26 @@ export const getAllCases = async (req: AuthRequest, res: Response) => {
     // one after the other.
     const [assignedCases, taskCaseIds, yellowCandidates] = await Promise.all([
       me && assignedFilter
-        ? Case.find(assignedFilter, CASE_LIST_PROJECTION).sort({ updatedAt: -1 }).lean()
+        ? Case.find(assignedFilter, projection).sort({ updatedAt: -1 }).lean()
         : Promise.resolve([] as any[]),
-      me
+      me && role !== 'intern'
         ? Task.distinct('caseId', {
             $or: [{ assignee: me }, { supervisor: me }, { 'taskStages.staffMember': me }],
           })
         : Promise.resolve([] as any[]),
-      Case.find(
+      req.query.view === 'closed' || req.query.view === 'temporarily-closed' ? Promise.resolve([]) : Case.find(
         {
           status: { $nin: ['Closed', 'Temporarily Closed'] },
           'workflowProgress.status': { $ne: 'Completed' },
         },
-        CASE_LIST_PROJECTION
+        projection
       )
         .sort({ updatedAt: -1 })
         .lean(),
     ]);
 
     const taskCases = taskCaseIds.length
-      ? await Case.find({ _id: { $in: taskCaseIds } }, CASE_LIST_PROJECTION).sort({ updatedAt: -1 }).lean()
+      ? await Case.find({ _id: { $in: taskCaseIds } }, projection).sort({ updatedAt: -1 }).lean()
       : [];
     const yellowCases = yellowCandidates.filter((c: any) => isPublicYellowCase(c));
 

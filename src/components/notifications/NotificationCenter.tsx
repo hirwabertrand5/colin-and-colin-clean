@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { buildCaseManagementLink } from '../../utils/caseWorkspaceLinks';
 import { getDataRevision, subscribeDataChanges } from '../../services/navigationRequest';
 import { useNotificationCount } from './NotificationCountProvider';
+import { startVisibleRefresh } from '../../services/visibleRefresh';
 
 import usePageTitle from '../../hooks/usePageTitle';
 import AdditionalNotificationPreferences from './AdditionalNotificationPreferences';
@@ -163,15 +164,14 @@ export default function NotificationCenter() {
   useEffect(() => {
     loadNotifications(filter);
     let refreshTimer: number | undefined;
-    const refresh = () => void loadNotifications(filter, true, page);
-    const interval = window.setInterval(refresh, 30000);
+    const refresh = () => { if (!document.hidden) void loadNotifications(filter, true, page); };
+    const stopRefresh = startVisibleRefresh(refresh);
     const unsubscribe = subscribeDataChanges(() => {
       loadId.current++;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(refresh, 150);
     });
-    window.addEventListener('focus', refresh);
-    return () => { loadId.current++; window.clearInterval(interval); window.clearTimeout(refreshTimer); unsubscribe(); window.removeEventListener('focus', refresh); };
+    return () => { loadId.current++; stopRefresh(); window.clearTimeout(refreshTimer); unsubscribe(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, page]);
 

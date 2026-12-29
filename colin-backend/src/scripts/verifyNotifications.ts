@@ -203,10 +203,11 @@ async function main() {
     await processEmailDeliveries(new Date(), 100);
     assert.equal(sends.length, sendsBeforeRetry, 'A handled duplicate cannot send email twice');
     pass('Concurrent deferred handoffs persist once, deliver email and preserve handled history on retry');
+    const completionKey = 'VOT_12_OWNERSHIP_TRANSFER_APPROVAL';
     const completionMatter = await Case.create({ caseNo: 'NOTIFY-CLIENT-COMPLETE', parties: 'Synthetic client completion',
       caseType: 'Transactional Cases', assignedTo: owner.name, caseAssignments: { initiator: owner.name, reviewer: reviewer.name, signerApprover: director.name },
+      caseManagement: { qualityScoringMode: 'per-action', keyActionQualityScores: [{ stepKey: completionKey, score: 90, scoredBy: reviewer.name, scoredByUserId: reviewer._id, scoredAt: new Date() }] },
       clientContacts: [{ name: 'Synthetic Client', email: 'client@test.invalid' }] });
-    const completionKey = 'VOT_12_OWNERSHIP_TRANSFER_APPROVAL';
     const completionWorkflow = await Workflow.create({ caseId: completionMatter._id, templateId: new mongoose.Types.ObjectId(),
       steps: [{ stepKey: completionKey, title: 'Synthetic ownership transfer', stageKey: 'work', order: 1, status: 'Awaiting Approval', doneAt: new Date(), reviewedAt: new Date() }] });
     process.env.NOTIFICATION_EMAIL_ENABLED = 'false';

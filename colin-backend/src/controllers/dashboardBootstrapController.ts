@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { constants, createGzip } from 'node:zlib';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { getAllCases } from './caseController';
 import { getAllTasks } from './taskController';
@@ -58,11 +59,23 @@ export const getDashboardBootstrap = async (req: AuthRequest, res: Response) => 
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, no-transform');
   res.setHeader('X-Accel-Buffering', 'no');
+  res.vary('Accept-Encoding');
+  // Flush each section so the first dashboard cards still appear as soon as
+  // their queries finish. Clients without gzip support get the same NDJSON.
+  const gzip = req.acceptsEncodings('gzip', 'identity') === 'gzip'
+    ? createGzip({ level: 1, flush: constants.Z_SYNC_FLUSH }) : undefined;
+  if (gzip) {
+    res.setHeader('Content-Encoding', 'gzip');
+    gzip.on('error', () => res.destroy());
+    res.once('close', () => gzip.destroy());
+    gzip.pipe(res);
+  }
   res.flushHeaders();
-  const send = (value: unknown) => { if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(value)}\n`); };
+  const output = gzip || res;
+  const send = (value: unknown) => { if (!res.destroyed && !output.writableEnded) output.write(`${JSON.stringify(value)}\n`); };
   await Promise.all(Object.entries(sections).map(async ([section, load]) => {
     try { send({ section, status: 'fulfilled', value: await load() }); }
     catch (error: any) { send({ section, status: 'rejected', message: error?.message || 'Unable to load dashboard section.' }); }
   }));
-  if (!res.destroyed) res.end();
+  if (!res.destroyed) output.end();
 };

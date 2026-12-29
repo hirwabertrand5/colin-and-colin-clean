@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { startVisibleRefresh } from '../../services/visibleRefresh';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, CalendarClock, CheckCircle2, History, Loader2, Percent, X } from 'lucide-react';
 import { StructuredFormChoice, StructuredFormField as Field } from '../ui/StructuredForm';
@@ -95,9 +96,9 @@ export default function TpaManagement({ userId, onClose, onBusyChange }: { userI
       } catch (e: any) { if (generation.current === current) setError(e.message); }
     };
     void load(true);
-    const refresh = window.setInterval(() => { void load(); }, 30000);
+    const stopRefresh = startVisibleRefresh(() => { void load(); });
     const tick = window.setInterval(() => setClock(Date.now() + serverOffset.current), 1000);
-    return () => { generation.current++; window.clearInterval(refresh); window.clearInterval(tick); };
+    return () => { generation.current++; stopRefresh(); window.clearInterval(tick); };
   }, [call]);
   useEffect(() => {
     if (confirmation) { reviewRef.current?.focus(); reviewRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }

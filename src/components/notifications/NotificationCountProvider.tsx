@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getUnreadNotificationCount } from '../../services/notificationService';
+import { startVisibleRefresh } from '../../services/visibleRefresh';
 import { getDataRevision, subscribeDataChanges } from '../../services/navigationRequest';
 
 interface NotificationCountContextValue {
@@ -57,20 +58,18 @@ export function NotificationCountProvider({ children }: { children: ReactNode })
 
   useEffect(() => {
     let refreshTimer: number | undefined;
-    const refresh = () => { void refreshUnreadCount(); };
-    const interval = window.setInterval(refresh, 30000);
+    const refresh = () => { if (!document.hidden) void refreshUnreadCount(); };
+    const stopRefresh = startVisibleRefresh(refresh);
     const unsubscribe = subscribeDataChanges(() => {
       cancelPending();
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(refresh, 150);
     });
-    window.addEventListener('focus', refresh);
     return () => {
       cancelPending();
-      window.clearInterval(interval);
+      stopRefresh();
       window.clearTimeout(refreshTimer);
       unsubscribe();
-      window.removeEventListener('focus', refresh);
     };
   }, [cancelPending, refreshUnreadCount]);
 

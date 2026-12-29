@@ -5,6 +5,7 @@ import multer from 'multer';
 import mongoose from 'mongoose';
 import { GridFSBucket, ObjectId } from 'mongodb';
 import { Readable } from 'stream';
+import { recordDatabaseUpload } from './bandwidthMetrics';
 
 /**
  * File uploads used to be written only to the web server's local `uploads`
@@ -60,6 +61,7 @@ const uploadBuffer = async (
     Readable.from(buffer).pipe(stream);
   });
 
+  recordDatabaseUpload(buffer.length);
   return String(stream.id);
 };
 

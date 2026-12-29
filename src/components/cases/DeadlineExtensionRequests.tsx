@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { startVisibleRefresh } from '../../services/visibleRefresh';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { applyApprovedDeadlineExtension, decideDeadlineExtension, listDeadlineExtensions, sendDeadlineExtension, EXTENSION_RISK_STATEMENT, type DeadlineExtensionRequest } from '../../services/deadlineExtensionService';
@@ -26,11 +27,9 @@ export function useDeadlineExtensions(caseId: string, enabled: boolean) {
   }, [caseId, enabled]);
   useEffect(() => {
     setItems([]); void refresh();
-    const focus = () => void refresh();
-    window.addEventListener('focus', focus);
-    const timer = enabled ? window.setInterval(focus, 30000) : undefined;
-    return () => { revision.current++; window.removeEventListener('focus', focus); window.clearInterval(timer); };
-  }, [refresh]);
+    const stopRefresh = enabled ? startVisibleRefresh(refresh) : undefined;
+    return () => { revision.current++; stopRefresh?.(); };
+  }, [enabled, refresh]);
   const update = (item: DeadlineExtensionRequest) => {
     revision.current++; setLoading(false);
     setItems(current => [item, ...current.filter(existing => existing._id !== item._id)]); setError('');

@@ -31,7 +31,9 @@ import digitalIntakeRoutes from './routes/digitalIntake';
 import { getLegacyUploadsDirectory, serveStoredUpload } from './services/fileStorageService';
 import { receiveEmailWebhook } from './controllers/emailDeliveryController';
 import { invalidateFinanceReadsOnWrite } from './services/financeReadCache';
+import { measureResponses } from './services/bandwidthMetrics';
 const app = express();
+app.use(measureResponses);
 app.use(invalidateFinanceReadsOnWrite);
 // Render terminates HTTPS at its proxy; keep the hop count explicit and configurable.
 app.set('trust proxy', process.env.NODE_ENV === 'production' ? Number(process.env.TRUST_PROXY_HOPS || 1) : false);
@@ -61,6 +63,7 @@ app.use(
       return callback(new Error(`CORS blocked for origin: ${origin}`), false);
     },
     credentials: true,
+    maxAge: 600, // Cache browser preflight permission only. API calls still authenticate every time.
   })
 );
 
