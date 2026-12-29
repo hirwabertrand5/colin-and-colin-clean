@@ -39,11 +39,13 @@ router.get('/alerts', run(async (req, res) => res.json(await feedback.dashboardA
 router.get('/workspace', run(async (req, res) => res.json(await feedback.feedbackWorkspace(req))));
 router.get('/links', run(async (req, res) => res.json(await feedback.listFeedbackLinks(req))));
 router.post('/links', run(async (req, res) => res.status(201).json(await feedback.generateFeedbackLink(req.body, req))));
+router.delete('/links/:id', run(async (req, res) => res.json(await feedback.deleteFeedback('link', req.params.id, req.body?.tokenVersion, req))));
 router.post('/links/:id/regenerate', run(async (req, res) => res.json(await feedback.changeFeedbackLink(req.params.id, 'regenerate', req.body, req))));
 router.post('/links/:id/revoke', run(async (req, res) => res.json(await feedback.changeFeedbackLink(req.params.id, 'revoke', req.body, req))));
 router.post('/links/:id/shared', run(async (req, res) => res.json(await feedback.confirmHandDelivery(req.params.id, req))));
 router.post('/links/:id/send', run(async (req, res) => res.json(await feedback.sendFeedbackInvitation(req.params.id, req.body, req))));
 router.post('/links/:id/retry-notifications', run(async (req, res) => res.json(await feedback.retryFeedbackEmails(req.params.id, req))));
+router.delete('/responses/:id', run(async (req, res) => res.json(await feedback.deleteFeedback('response', req.params.id, req.body?.revision, req))));
 router.put('/responses/:id/review', run(async (req, res) => res.json(await feedback.reviewFeedback(req.params.id, req.body, req))));
 router.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = error instanceof feedback.FeedbackError ? error.status : error?.name === 'VersionError' || error?.code === 11000 ? 409 : 503;

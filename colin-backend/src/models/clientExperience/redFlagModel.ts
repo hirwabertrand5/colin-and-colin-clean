@@ -10,6 +10,8 @@ export interface IRedFlag extends Document {
   assignedPartner?: string;
   createdAt: Date;
   resolvedAt?: Date;
+  deletedAt?: Date;
+  deletedBy?: mongoose.Types.ObjectId;
   resolvedBy?: string;
   resolution?: string;
   updatedAt: Date;
@@ -25,6 +27,8 @@ const RedFlagSchema = new Schema<IRedFlag>(
     status: { type: String, enum: ['Open', 'In Progress', 'Resolved', 'Closed'], default: 'Open', index: true },
     assignedPartner: { type: String, trim: true },
     resolvedAt: { type: Date },
+    deletedAt: Date,
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     resolvedBy: { type: String, trim: true },
     resolution: { type: String, trim: true },
   },

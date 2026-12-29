@@ -79,6 +79,14 @@
 .cx-overlay { position:fixed; inset:0; z-index:1000; background:#0a152c99; backdrop-filter:blur(3px); }
 .cx-dialog { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); translate:none; z-index:1001; display:flex; flex-direction:column; gap:0; width:min(640px,calc(100vw - 32px)); max-width:calc(100vw - 32px); max-height:90vh; max-height:90dvh; padding:0; border:1px solid var(--cx-line); border-radius:13px; background:var(--cx-paper); color:var(--cx-ink); box-shadow:0 30px 100px #0004; overflow:hidden; }
 .cx-review-dialog { width:min(780px,calc(100vw - 32px)); }
+.cx-delete-dialog { width:min(460px,calc(100vw - 32px)); }
+.cx-delete-dialog .cx-dialog-heading>div { min-width:0; overflow-wrap:anywhere; }
+.cx-delete-dialog .cx-dialog-icon { color:#b91c1c; background:#fef2f2; border-color:#fecaca; }
+.dark .cx-delete-dialog .cx-dialog-icon { color:#fca5a5; background:#47282a; border-color:#783a3a; }
+.cx-delete-dialog .cx-dialog-body p { font-size:14px; line-height:1.65; margin:0 0 12px; }
+.cx-delete-dialog .cx-dialog-footer { justify-content:flex-end; }
+.cx-button.cx-delete-confirm { color:white; background:#b91c1c; border-color:#b91c1c; }
+.cx-button.cx-delete-confirm:hover:not(:disabled) { background:#991b1b; }
 .cx-dialog-heading { display:flex; flex-direction:row; gap:13px; align-items:center; padding:23px 54px 23px 25px; flex-shrink:0; text-align:left; border-bottom:1px solid var(--cx-line); background:var(--cx-soft); }
 .cx-dialog-heading h2 { font-family:inherit; font-weight:600; font-size:20px; line-height:1.5; margin:0; overflow-wrap:anywhere; }
 .cx-dialog-heading p { color:var(--cx-muted); font-size:11px; line-height:1.7; margin:0; }

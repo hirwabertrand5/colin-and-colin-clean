@@ -7,7 +7,7 @@ import { outstandingReminders } from './reminderQueue';
 
 export const runClientFeedbackReminders = async (now = new Date()) => {
   const settings = await feedbackSettings();
-  const responses: any[] = await FeedbackResponse.find({ nativeVersion: { $exists: true }, 'followUp.required': true, 'followUp.status': { $ne: 'Resolved' }, 'followUp.dueDate': { $lte: new Date(now.getTime() + 86400000) } })
+  const responses: any[] = await FeedbackResponse.find({ deletedAt: null, nativeVersion: { $exists: true }, 'followUp.required': true, 'followUp.status': { $ne: 'Resolved' }, 'followUp.dueDate': { $lte: new Date(now.getTime() + 86400000) } })
     .select('feedbackRequestId revision followUp.assignedTo followUp.dueDate').lean();
   const reminders = [];
   for (const response of responses) {
@@ -17,7 +17,7 @@ export const runClientFeedbackReminders = async (now = new Date()) => {
     reminders.push({ response, overdue, dedupeKey: `feedback:due:${response._id}:${+new Date(response.followUp.dueDate)}:${response.revision}:${overdue ? 'overdue' : 'upcoming'}` });
   }
   for (const { response, overdue, dedupeKey } of await outstandingReminders(reminders)) {
-    const link = await FeedbackRequest.findById(response.feedbackRequestId).select('clientName requestNumber').lean();
+    const link = await FeedbackRequest.findOne({ _id: response.feedbackRequestId, deletedAt: null }).select('clientName requestNumber').lean();
     if (!link) continue;
     await createNotification({
       type: 'CLIENT_FEEDBACK_FOLLOW_UP', title: `${overdue ? 'Overdue' : 'Upcoming'} feedback follow-up: ${link.clientName}`,

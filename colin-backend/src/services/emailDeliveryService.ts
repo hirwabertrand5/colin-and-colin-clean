@@ -102,7 +102,7 @@ export const processEmailDeliveries = async (now = new Date(), limit = 25) => {
       });
       continue;
     }
-    const feedbackCurrent = feedback && delivery.feedbackRequestId && await FeedbackRequest.exists({ _id: delivery.feedbackRequestId, completedAt: { $exists: true } });
+    const feedbackCurrent = feedback && delivery.feedbackRequestId && await FeedbackRequest.exists({ _id: delivery.feedbackRequestId, deletedAt: null, completedAt: { $exists: true } });
     const completion = delivery.category === 'workflowCompletion';
     const completionContext = delivery.workflowCompletion;
     const completionCurrent = completion && completionContext?.caseId && completionContext.stepKey && completionContext.approvedAt &&

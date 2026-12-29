@@ -4,7 +4,7 @@ export { EXPERIENCE_VERSION, SATISFACTION, LOSS_CATEGORIES, MILESTONES, answerLa
 
 export interface FeedbackInvitation {
   _id: string; requestNumber: string; clientName: string; clientEmail: string; feedbackType: string;
-  triggerReason?: string; sharedAt?: string; nativeVersion?: string; tokenVersion?: number;
+  triggerReason?: string; sharedAt?: string; nativeVersion?: string; tokenVersion?: number; canDelete?: boolean;
   partner?: string; associate?: string; matterType?: string;
   matterId?: string; prospectId?: string; matterLabel?: string; reviewerId?: string; createdBy?: string;
   introduction: string; expiresAt: string; createdAt: string; sentAt?: string; openedAt?: string; completedAt?: string;
@@ -18,7 +18,7 @@ export interface FeedbackAnswers {
 export interface FeedbackResponse extends FeedbackAnswers {
   _id: string; feedbackRequestId: string; submittedAt: string; reviewStatus: string; reviewNotes: string;
   ownerName?: string; severity?: 'Critical' | 'High'; taskId?: string;
-  revision: number; complaintId?: string;
+  revision: number; complaintId?: string; canDelete?: boolean;
   followUp?: { required: boolean; status: string; assignedTo?: string; dueDate?: string; resolvedAt?: string; resolution: string };
 }
 export interface FeedbackWorkspace {

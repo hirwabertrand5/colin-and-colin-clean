@@ -5,6 +5,8 @@ export interface IFeedbackResponse extends Document {
   severity?: 'High' | 'Critical';
   taskId?: mongoose.Types.ObjectId;
   nativeVersion?: string;
+  deletedAt?: Date;
+  deletedBy?: mongoose.Types.ObjectId;
   primaryReasonCategory?: string;
   primaryReasonDetail?: string;
   reviewStatus?: string;
@@ -29,6 +31,8 @@ export interface IFeedbackResponse extends Document {
 const FeedbackResponseSchema = new Schema<IFeedbackResponse>(
   {
     nativeVersion: String,
+    deletedAt: Date,
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     severity: { type: String, enum: ['High', 'Critical'] },
     taskId: { type: Schema.Types.ObjectId, ref: 'IndependentTask' },
     primaryReasonCategory: String,

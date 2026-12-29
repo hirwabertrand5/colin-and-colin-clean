@@ -22,6 +22,13 @@ The first settings lookup replaces the former test inbox with the firm address a
 
 Coordinators can see all feedback. Other staff can access invitations they created, invitations they review, follow-ups assigned to them, and feedback on their assigned matters. Public responses never include staff identities, other matters, saved feedback after final submission, or raw token hashes.
 
+## Deleting feedback
+
+- Under **Feedback Links**, the creator or a coordinator can delete an unanswered invitation. The URL stops working and the saved draft is cleared. Use **Revoke** instead to keep the invitation visible for later regeneration.
+- Under **Responses** or **Overview**, a coordinator can delete a response and its invitation together. The same action is available for resolved items under **Follow-Up Actions** and **Red Flags**. Reports and counts update after deletion.
+- Resolve outstanding follow-ups, red flags and complaints first. Completion invitations remain protected while a matter is awaiting closure. Internal assessments stay with their prospects.
+- The confirmation names the client and questionnaire. Deletion retains the records and actor in the audit history, cancels pending feedback mail and leaves completed tasks and the complaint register intact. Previously delivered emails cannot be recalled. Deleting an automatic invitation does not cause it to be sent again.
+
 ## Configuration and deployment
 
 Deploy the backend before the frontend so the API accepts submissions without a notice checkbox. Existing `PUBLIC_CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, and optional `EMAIL_REPLY_TO` settings apply. As with intake, submission transactions require MongoDB replica-set support. Native invitation links use `/feedback/form/:token`. Feedback response mail is transactional and independent of the internal notification email rollout switch.

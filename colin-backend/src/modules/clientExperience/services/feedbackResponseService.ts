@@ -3,11 +3,11 @@ import type { FeedbackResponseDto } from '../dto/clientExperienceDto';
 
 export const feedbackResponseService = {
   async list() {
-    return FeedbackResponse.find({}).sort({ createdAt: -1 }).lean();
+    return FeedbackResponse.find({ deletedAt: null }).sort({ createdAt: -1 }).lean();
   },
 
   async getByFeedbackRequestId(feedbackRequestId: string) {
-    return FeedbackResponse.findOne({ feedbackRequestId }).lean();
+    return FeedbackResponse.findOne({ feedbackRequestId, deletedAt: null }).lean();
   },
 
   async create(payload: FeedbackResponseDto) {

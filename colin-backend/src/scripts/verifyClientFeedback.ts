@@ -26,6 +26,7 @@ import RedFlag from '../models/clientExperience/redFlagModel';
 import Complaint from '../models/clientExperience/complaintModel';
 import Notification from '../models/notificationModel';
 import EmailDelivery from '../models/emailDeliveryModel';
+import AuditLog from '../models/auditLogModel';
 import { ClientIntakeSettings } from '../models/digitalIntakeModel';
 import { processEmailDeliveries } from '../services/emailDeliveryService';
 import { runClientFeedbackReminders } from '../jobs/clientFeedbackReminders';
@@ -286,6 +287,8 @@ async function main() {
     assert.equal((await Case.findById(closing._id))?.status, 'Active');
     const failed = await FeedbackRequest.findOne({ matterId: closing._id });
     assert.equal(failed?.emailStatus, 'Failed');
+    assert.equal((await req('/links/' + failed!._id, { tokenVersion: failed!.tokenVersion }, manager, 'DELETE')).status, 409);
+    assert.equal((await ok('/workspace?matterId=' + closing._id)).links[0].canDelete, false);
     const fresh = await ok('/links/' + failed!._id + '/regenerate', {});
     await ok('/links/' + failed!._id + '/send', { token: fresh.token });
     await runFeedbackAutomation();
@@ -293,6 +296,71 @@ async function main() {
     assert(sent.every(mail => mail.to.every(to => to !== formerInbox)));
     assert(sent.some(mail => mail.to[0] === 'another@test.invalid'));
     pass('Milestone and 90-day deduplication, failed delivery holds closure, successful retry closes without waiting for a reply');
+
+    const initialMetrics = (await ok('/workspace')).metrics;
+    const disposable = await make({ clientName: 'Draft to delete' }, owner);
+    const linkPath = '/links/' + disposable.link._id;
+    const version = { tokenVersion: disposable.link.tokenVersion };
+    assert.equal((await pub('/draft', disposable.token, { revision: 0, answers: { comments: 'Draft' } }, 'PUT')).status, 200);
+    assert.equal((await req(linkPath, version, other, 'DELETE')).status, 404);
+    assert.equal((await req('/links/' + expired.link._id, { tokenVersion: 1 }, owner, 'DELETE')).status, 403);
+    assert.equal((await req(linkPath, { tokenVersion: 0 }, owner, 'DELETE')).status, 409);
+    await FeedbackRequest.updateOne({ _id: disposable.link._id }, { $set: { emailStatus: 'Sending', emailLeaseUntil: new Date(Date.now() + 120000) } });
+    assert.equal((await req(linkPath, version, owner, 'DELETE')).status, 409);
+    await FeedbackRequest.updateOne({ _id: disposable.link._id }, { $set: { emailStatus: 'Sent' }, $unset: { emailLeaseUntil: 1 } });
+    assert((await ok(linkPath, version, owner, 'DELETE')).deleted);
+    assert.equal((await req(linkPath, version, owner, 'DELETE')).status, 404);
+    assert.equal((await pub('/form', disposable.token)).status, 404);
+    assert.equal((await complete(disposable)).status, 404);
+    assert.equal((await req(linkPath + '/regenerate', {}, manager)).status, 404);
+    assert.equal((await req('/request/' + disposable.link._id)).status, 404);
+    const deletedLink = await FeedbackRequest.findById(disposable.link._id).select('+draft +tokenHash');
+    assert(deletedLink?.deletedAt && !deletedLink.draft && !deletedLink.tokenHash);
+    assert.equal(String(deletedLink.deletedBy), String(owner._id));
+    assert(await AuditLog.exists({ action: 'CLIENT_EXPERIENCE_LINK_DELETED', detail: disposable.link.requestNumber }));
+    assert.deepEqual((await ok('/workspace')).metrics, initialMetrics);
+    pass('Only creators and coordinators can retire unanswered invitations, including their drafts and public access');
+
+    const answered = await make({ clientName: 'Response to delete' }, owner);
+    assert.equal((await complete(answered)).status, 200);
+    const received = await FeedbackResponse.findOne({ feedbackRequestId: answered.link._id });
+    assert(received);
+    const responsePath = '/responses/' + received._id;
+    assert.equal((await req('/links/' + answered.link._id, { tokenVersion: 1 }, manager, 'DELETE')).status, 409);
+    assert.equal((await req(responsePath, { revision: 0 }, owner, 'DELETE')).status, 403);
+    assert.equal((await req(responsePath, { revision: 1 }, manager, 'DELETE')).status, 409);
+    assert.equal((await req('/responses/' + critical!._id, { revision: 0 }, manager, 'DELETE')).status, 409);
+    assert.equal((await req('/responses/' + ordinary!._id, { revision: 0 }, manager, 'DELETE')).status, 409);
+    const sending = await EmailDelivery.findOneAndUpdate({ feedbackRequestId: answered.link._id }, {
+      $set: { status: 'processing', leaseUntil: new Date(Date.now() + 120000) },
+    });
+    assert(sending);
+    assert.equal((await req(responsePath, { revision: 0 }, manager, 'DELETE')).status, 409);
+    await EmailDelivery.updateOne({ _id: sending._id }, { $set: { status: 'pending' }, $unset: { leaseUntil: 1 } });
+    assert((await ok(responsePath, { revision: 0 }, manager, 'DELETE')).deleted);
+    assert.equal((await req(responsePath + '/review', review, manager, 'PUT')).status, 404);
+    assert.equal((await pub('/form', answered.token)).status, 404);
+    assert.equal((await req('/links/' + answered.link._id + '/retry-notifications', {}, manager)).status, 404);
+    assert.equal(await EmailDelivery.countDocuments({ feedbackRequestId: answered.link._id, status: 'suppressed' }), 2);
+    assert((await Notification.findOne({ dedupeKey: 'feedback:received:' + answered.link._id }))?.resolvedAt);
+    assert(await AuditLog.exists({ action: 'CLIENT_EXPERIENCE_RESPONSE_DELETED', detail: answered.link.requestNumber }));
+    const afterDeletion = await ok('/workspace');
+    assert.deepEqual(afterDeletion.metrics, initialMetrics);
+    assert(!afterDeletion.responses.some((item: any) => item._id === String(received._id)));
+    assert(!afterDeletion.links.some((item: any) => item._id === answered.link._id));
+    pass('Coordinator deletion retires a response and its link, cancels mail and preserves active follow-ups and flags');
+
+    const automated = await FeedbackRequest.findOne({ prospectId: prospect._id });
+    assert(automated);
+    await ok('/links/' + automated._id, { tokenVersion: automated.tokenVersion }, manager, 'DELETE');
+    await inviteLostProspect(prospect);
+    assert.equal(await FeedbackRequest.countDocuments({ prospectId: prospect._id }), 1);
+    assert.equal((await ok('/workspace?prospectId=' + prospect._id)).links.length, 0);
+    assert.equal((await Case.findById(closed))?.status, 'Closed');
+    assert.equal((await Prospect.findById(prospect._id))?.lossReviewStatus, 'Approved');
+    assert((await Notification.findOne({ dedupeKey: 'feedback:unsent:' + automated._id }))?.resolvedAt);
+    pass('Deletion preserves loss approvals and closed matters without triggering another automatic invitation');
+
 
     if (process.argv.includes('--ui')) {
       const pendingProspect = await sampleProspect('Pending Prospect Sample');
@@ -395,6 +463,7 @@ async function main() {
         await page.locator('.cx-tabs').getByRole('button', { name: /^Responses/ }).click();
         await checkTable('Responses');
         const responseRow = page.locator('.cx-table tbody tr').filter({ hasText: 'Browser Feedback Client' });
+        assert.equal(await responseRow.getByRole('button', { name: 'Delete response' }).count(), 0);
         await responseRow.getByRole('button', { name: 'Review', exact: true }).click();
         await dialog.getByRole('heading', { name: 'Browser Feedback Client', exact: true }).waitFor();
         assert.equal(await dialog.locator('dd').first().textContent(), 'No');
@@ -461,11 +530,43 @@ async function main() {
           assert.match((await download).suggestedFilename(), /\.(pdf|xlsx)$/);
         }
         pass('Browser: mobile specialist forms, approved assessment, Red Flags, analytics PDF and Excel');
+        const uiDraft = await make({ clientName: 'Browser Unused Invitation' });
+        const uiReply = await make({ clientName: 'Browser Submitted Feedback' });
+        assert.equal((await complete(uiReply)).status, 200);
+        await page.goto(base + '/client-experience?tab=links');
+        const unusedRow = page.locator('.cx-table tbody tr').filter({ hasText: 'Browser Unused Invitation' });
+        await unusedRow.getByRole('button', { name: 'Delete link' }).click();
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal((await pub('/form', uiDraft.token)).status, 200);
+        await unusedRow.getByRole('button', { name: 'Delete link' }).click();
+        await dialog.getByRole('button', { name: 'Delete link' }).click();
+        await unusedRow.waitFor({ state: 'detached' });
+        assert.equal((await pub('/form', uiDraft.token)).status, 404);
+        await checkTable('Feedback Links');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('.cx-tabs').getByRole('button', { name: /^Responses/ }).click();
+        const submittedRow = page.locator('.cx-table tbody tr').filter({ hasText: 'Browser Submitted Feedback' });
+        await submittedRow.getByRole('button', { name: 'Delete response' }).click();
+        await dialog.getByText(/and its link from Client Experience/).waitFor();
+        assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+        await dialog.getByRole('button', { name: 'Delete response' }).click();
+        await submittedRow.waitFor({ state: 'detached' });
+        assert.equal((await pub('/form', uiReply.token)).status, 404);
+        await checkTable('Responses');
+        pass('Browser: cancellation, desktop link deletion, mobile response deletion and renumbered rows');
         assert.deepEqual(errors, []);
         pass('Browser: generate/email, mobile form, saved draft, submit/confirmation, actual No response, review, PDF, settings and dark mode');
         console.log(`Screenshots: ${path.join(os.tmpdir(), 'client-experience-workspace.png')} | ${path.join(os.tmpdir(), 'client-experience-mobile-form.png')}`);
       } finally { await browser.close(); }
     }
+    const resolvedRow = (await ok('/workspace')).responses.find((row: any) => row._id === String(response._id));
+    assert(resolvedRow?.canDelete);
+    await ok('/responses/' + response._id, { revision: resolvedRow.revision }, manager, 'DELETE');
+    assert(!(await ok('/redflags')).some((row: any) => row.feedbackRequestId === first.link._id));
+    assert((await RedFlag.findOne({ feedbackRequestId: first.link._id }))?.deletedAt);
+    assert.equal((await Task.findById(response.taskId))?.status, 'Completed');
+    assert.equal((await Complaint.findById(reviewed.complaintId))?.status, 'Resolved');
+    pass('Deleting resolved feedback retains completed tasks and complaint history');
     console.log(`${checks} client experience verification groups passed.`);
   } finally {
     globalThis.fetch = originalFetch;

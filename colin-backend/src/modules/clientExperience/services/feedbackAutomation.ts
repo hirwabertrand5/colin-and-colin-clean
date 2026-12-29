@@ -76,7 +76,7 @@ export async function processClosures(users: any[]) {
   const pending = await Case.find({ feedbackClosurePending: true }).select(fields).lean();
   for (const item of pending) await attempt(item._id, async () => {
     const key = 'completion:' + item._id + ':' + Number(item.feedbackClosureAt);
-    const criteria = { matterId: item._id, nativeVersion: { $exists: true }, feedbackType: completion, revokedAt: { $exists: false } };
+    const criteria = { matterId: item._id, deletedAt: null, nativeVersion: { $exists: true }, feedbackType: completion, revokedAt: { $exists: false } };
     const recent = new Date(+new Date(item.feedbackClosureAt!) - 14 * DAY);
     const delivered = await Invitation.exists({ ...criteria, $or: [
       { completedAt: { $gte: recent } }, { expiresAt: { $gt: new Date() }, $or: [{ sentAt: { $gte: recent } }, { sharedAt: { $gte: recent } }] },
@@ -122,6 +122,7 @@ export async function runFeedbackAutomation(now = new Date(), force = false) {
     status: { $in: ['Active', 'In Progress'] }, feedbackClosurePending: { $ne: true }, matterTiming: { $ne: 'historical' },
     'workflowProgress.status': { $ne: 'Completed' }, ...(!checkAge ? { _id: { $in: [...events.keys()] } } : {}),
   }).select(fields).lean();
+  // Retain previous invitation dates, including deletions, so cleanup cannot trigger another email.
   const dates = await Invitation.aggregate([{ $match: { feedbackType: mid, nativeVersion: { $exists: true }, matterId: { $in: matters.map(m => m._id) } } },
     { $group: { _id: '$matterId', last: { $max: '$createdAt' } } }]);
   const latest = new Map(dates.map(row => [String(row._id), +row.last]));

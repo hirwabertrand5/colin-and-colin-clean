@@ -3,11 +3,11 @@ import type { CreateFeedbackRequestDto, UpdateFeedbackRequestDto } from '../dto/
 
 export const feedbackRequestService = {
   async list() {
-    return FeedbackRequest.find({}).populate('templateId').sort({ createdAt: -1 }).lean();
+    return FeedbackRequest.find({ deletedAt: null }).populate('templateId').sort({ createdAt: -1 }).lean();
   },
 
   async getById(id: string) {
-    return FeedbackRequest.findById(id).select('-uniqueToken -emailClaim -tokenHash -draft').populate('templateId').lean();
+    return FeedbackRequest.findOne({ _id: id, deletedAt: null }).select('-uniqueToken -emailClaim -tokenHash -draft').populate('templateId').lean();
   },
 
   async create(payload: CreateFeedbackRequestDto) {

@@ -3,7 +3,7 @@ import FeedbackAnalytics from './FeedbackAnalytics';
 import { Loss, answerLabel, SATISFACTION, EXPERIENCE_VERSION } from '../../services/feedbackPortalService';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowDownToLine, ArrowRight, Check, CheckCircle2, Clock3, Copy, ExternalLink, Eye, Flag, History, Link2, Loader2, Mail, MessageSquare, Pencil, Plus, RefreshCw, Search, Settings2, ShieldCheck, Star, TrendingUp, Users, X } from 'lucide-react';
+import { AlertCircle, ArrowDownToLine, ArrowRight, Check, CheckCircle2, Clock3, Copy, ExternalLink, Eye, Flag, History, Link2, Loader2, Mail, MessageSquare, Pencil, Plus, RefreshCw, Search, Settings2, ShieldCheck, Star, Trash2, TrendingUp, Users, X } from 'lucide-react';
 import { ExperienceTable } from './ExperienceTable';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -14,6 +14,7 @@ import './client-experience.css';
 
 type Tab = 'overview' | 'links' | 'responses' | 'followups' | 'assessments' | 'flags' | 'analytics';
 type Props = { embedded?: boolean; matterId?: string; prospectId?: string; clientName?: string; clientEmail?: string };
+type DeleteTarget = { link: FeedbackInvitation; response?: FeedbackResponse };
 const tabs: Array<{ id: Tab; label: string; icon: typeof Link2 }> = [{ id: 'overview', label: 'Overview', icon: TrendingUp }, { id: 'links', label: 'Feedback Links', icon: Link2 }, { id: 'responses', label: 'Responses', icon: MessageSquare }, { id: 'followups', label: 'Follow-Up Actions', icon: Flag },
   { id: 'assessments', label: 'Internal Assessments', icon: ShieldCheck },
   { id: 'flags', label: 'Red Flags', icon: AlertCircle }, { id: 'analytics', label: 'Analytics', icon: TrendingUp }];
@@ -63,17 +64,23 @@ export default function ClientExperienceWorkspace(props: Props) {
   const [compose, setCompose] = useState({ subject: 'We value your feedback — Colin & Colin', message: '' });
   const [selectedResponseId, setSelectedResponseId] = useState(!props.embedded ? params.get('response') || '' : '');
   const [selectedLinkId, setSelectedLinkId] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [copied, setCopied] = useState(false);
   const requestVersion = useRef(0), actionPending = useRef(false), initialized = useRef(false);
   usePageTitle(props.embedded ? 'Matter workspace' : 'Client Experience');
-  const load = async () => {
+  const load = async (workspaceOnly = false) => {
     const request = ++requestVersion.current;
     setLoading(true); setError('');
     try {
       const filter = new URLSearchParams();
       if (contextMatter) filter.set('matterId', contextMatter);
       if (contextProspect) filter.set('prospectId', contextProspect);
-      const [assessments, config, workspace] = await Promise.all([feedbackRequest<Loss[]>('/assessments' + (filter.size ? '?' + filter : '')), feedbackRequest<FeedbackConfiguration>('/configuration'), feedbackRequest<FeedbackWorkspace>(`/workspace${filter.size ? `?${filter}` : ''}`)]);
+      const query = filter.size ? '?' + filter : '';
+      const [assessments, config, workspace] = await Promise.all([
+        workspaceOnly ? losses : feedbackRequest<Loss[]>('/assessments' + query),
+        workspaceOnly ? configuration : feedbackRequest<FeedbackConfiguration>('/configuration'),
+        feedbackRequest<FeedbackWorkspace>('/workspace' + query),
+      ]);
       if (request !== requestVersion.current) return;
       setConfiguration(config); setData(workspace); setLosses(assessments);
     } catch (reason) { if (request === requestVersion.current) setError(errorMessage(reason)); }
@@ -85,7 +92,7 @@ export default function ClientExperienceWorkspace(props: Props) {
     catch (reason) { setOptionsError(errorMessage(reason)); return null; }
     finally { setOptionsLoading(false); }
   };
-  useEffect(() => { secrets.current = {}; setData(null); void load(); return () => { requestVersion.current++; }; }, [contextMatter, contextProspect]);
+  useEffect(() => { secrets.current = {}; setData(null); setDeleteTarget(null); void load(); return () => { requestVersion.current++; }; }, [contextMatter, contextProspect]);
   useEffect(() => {
     if (props.embedded) return;
     const requested = params.get('tab');
@@ -101,6 +108,33 @@ export default function ClientExperienceWorkspace(props: Props) {
     const choices = options.staff.length ? options : await loadOptions();
     const matter = choices?.matters.find(matter => matter._id === contextMatter), prospect = choices?.prospects.find(prospect => prospect._id === contextProspect);
     if (matter || prospect) setInvitation(value => ({ ...value, clientName: value.clientName || matter?.clientName || prospect?.clientName || '', clientEmail: value.clientEmail || matter?.clientEmail || prospect?.contact?.email || '' }));
+  };
+  const deleteRecord = () => {
+    if (!deleteTarget) return;
+    const { link, response } = deleteTarget;
+    void act('delete', async () => {
+      if (response) await feedbackRequest(`/responses/${response._id}`, 'DELETE', { revision: response.revision });
+      else await feedbackRequest(`/links/${link._id}`, 'DELETE', { tokenVersion: link.tokenVersion });
+      delete secrets.current[link._id];
+      if (generated?.link._id === link._id) setGenerated(null);
+      setDeleteTarget(null);
+      toast.success(response ? 'Response and feedback link deleted.' : 'Feedback link deleted.');
+      await load(true);
+    }).catch(async reason => {
+      if ([403, 404, 409].includes(reason?.status)) {
+        setDeleteTarget(null);
+        toast.error(errorMessage(reason));
+        await load(true);
+      }
+    });
+  };
+  const deleteButton = (link: FeedbackInvitation, response?: FeedbackResponse) => {
+    if (!(response || link).canDelete) return null;
+    const label = response ? 'Delete response' : 'Delete link';
+    return <button type="button" className="cx-row-button danger" aria-label={label} title={label}
+      disabled={!!busy || loading} onClick={() => { setError(''); setDeleteTarget({ link, response }); }}>
+      <Trash2 size={15} aria-hidden="true" />
+    </button>;
   };
   useEffect(() => {
     if (!props.embedded && params.get('generate') === '1' && configuration && !initialized.current) { initialized.current = true; void openGenerate(); }
@@ -210,6 +244,7 @@ export default function ClientExperienceWorkspace(props: Props) {
           disabled={locked} onClick={() => regenerate(link)}><RefreshCw size={15} /></button>
         {active && <button type="button" className="cx-row-button danger" aria-label="Revoke link" title="Revoke link"
           disabled={locked} onClick={() => revoke(link)}><X size={16} /></button>}
+        {deleteButton(link)}
       </>}
     </>;
   };
@@ -233,6 +268,7 @@ export default function ClientExperienceWorkspace(props: Props) {
           onClick={() => void act(key, () => downloadFeedback(link, response)).catch(() => {})}>
           {busy === key ? <Loader2 size={15} className="cx-spin" /> : <ArrowDownToLine size={15} />}
         </button>
+        {deleteButton(link, response)}
       </>;
     }}>
     {response => {
@@ -253,7 +289,7 @@ export default function ClientExperienceWorkspace(props: Props) {
   </ExperienceTable>;
   return <section className={`cx-workspace${props.embedded ? ' cx-embedded' : ''}`}>
     <header className="cx-workspace-header"><h1>Client Experience</h1><div className="cx-toolbar-actions"><button className="cx-icon-button" title="Refresh client experience" aria-label="Refresh client experience" disabled={loading || !!busy} onClick={() => void load()}><RefreshCw size={17} className={loading ? 'cx-spin' : ''} /></button>{configuration?.canConfigure && <button className="cx-button secondary" onClick={() => setShowSettings(true)}><Settings2 size={16} /><span>Settings</span></button>}<button className="cx-button" disabled={!configuration || !!busy} onClick={() => void openGenerate()}><Plus size={17} />Generate Feedback Link</button></div></header>
-    {error && <div className="cx-error" role="alert"><AlertCircle size={18} /><span>{error}</span><button onClick={() => void load()}>Retry</button></div>}
+    {error && !deleteTarget && <div className="cx-error" role="alert"><AlertCircle size={18} /><span>{error}</span><button onClick={() => void load()}>Retry</button></div>}
     {loading && !data ? <div className="cx-loading" role="status"><Loader2 size={23} className="cx-spin" />Loading client experience…</div> : data ? <>
       <div className="cx-metrics">{[
         { label: 'Awaiting a response', value: data.metrics.awaitingResponse, icon: Link2 },
@@ -284,6 +320,8 @@ export default function ClientExperienceWorkspace(props: Props) {
         {count > 0 && <footer className="cx-pagination"><span>Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, count)} of {count}</span><div><button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage} / {pages}</span><button disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>Next</button></div></footer>}
       </div>}
     </> : !loading && <div className="cx-empty"><AlertCircle size={32} /><p>Client experience could not load.</p><button className="cx-button" onClick={() => void load()}>Try again</button></div>}
+    {deleteTarget && <DeleteFeedbackDialog target={deleteTarget} busy={busy === 'delete'} error={error}
+      onCancel={() => { setDeleteTarget(null); setError(''); }} onConfirm={deleteRecord} />}
     <Dialog open={showGenerate} onOpenChange={open => { if (!busy) setShowGenerate(open); }}><DialogContent className="cx-dialog cx-invitation-dialog" overlayClassName="cx-overlay"><DialogHeader className="cx-dialog-heading"><span className="cx-dialog-icon">{generated ? <CheckCircle2 size={24} /> : <Link2 size={24} />}</span><div><DialogTitle>{generated ? 'Your feedback invitation is ready' : 'Generate Feedback Link'}</DialogTitle><DialogDescription className="cx-sr">{generated ? 'Share the feedback link.' : 'Choose the client and questionnaire.'}</DialogDescription></div></DialogHeader><div className="cx-dialog-body">
       {generationError && <div role="alert" className="cx-error"><AlertCircle size={17} />{generationError}</div>}
       {generated ? <><p className="cx-invitation-context">{generated.link.clientName} · {typeName(generated.link.feedbackType)}</p><label className="cx-label" htmlFor="cx-generated-url">Client feedback link</label><div className="cx-copy-box"><input id="cx-generated-url" readOnly value={generated.url} onFocus={event => event.target.select()} /><button className="cx-button" onClick={() => void copy(generated.url)}>{copied ? <Check size={16} /> : <Copy size={16} />}{copied ? 'Copied' : 'Copy link'}</button></div><div className="cx-invite-meta"><span><Clock3 size={14} />Expires {time(generated.link.expiresAt)}</span></div>{configuration?.canConfigure && generated.link.matterId && generated.link.feedbackType === 'MATTER_COMPLETION_FEEDBACK' && !generated.link.sharedAt && !generated.link.sentAt &&
@@ -301,6 +339,38 @@ export default function ClientExperienceWorkspace(props: Props) {
     {configuration && <FeedbackSettingsDialog open={showSettings} configuration={configuration} onClose={() => setShowSettings(false)} onSaved={async () => { setShowSettings(false); await load(); toast.success('Client experience settings saved.'); }} />}
   </section>;
 }
+
+function DeleteFeedbackDialog({ target, busy, error, onCancel, onConfirm }: {
+  target: DeleteTarget; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void;
+}) {
+  const { link, response } = target;
+  const label = response ? 'Delete response' : 'Delete link';
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onCancel(); }}>
+    <DialogContent className="cx-dialog cx-delete-dialog" overlayClassName="cx-overlay">
+      <DialogHeader className="cx-dialog-heading">
+        <span className="cx-dialog-icon"><Trash2 size={20} aria-hidden="true" /></span>
+        <div><DialogTitle>{label}?</DialogTitle>
+          <DialogDescription>{link.clientName} · {typeName(link.feedbackType)}{link.matterLabel && ` · ${link.matterLabel}`}</DialogDescription>
+        </div>
+      </DialogHeader>
+      <div className="cx-dialog-body">
+        <p>{response
+          ? `This will remove the response received on ${dueTime(response.submittedAt)} and its link from Client Experience and reports. The client can no longer open the link.`
+          : `This will remove the invitation created on ${dueTime(link.createdAt)}. The link will stop working and any saved draft will be cleared.`}</p>
+        {response?.followUp?.required && <p>This also removes the resolved follow-up{response.severity ? ' and red flag' : ''} from this workspace. Completed tasks and complaint records are kept.</p>}
+        {error && <div className="cx-error" role="alert">{error}</div>}
+        <footer className="cx-dialog-footer">
+          <button type="button" className="cx-button secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+          <button type="button" className="cx-button cx-delete-confirm" disabled={busy} onClick={onConfirm}>
+            {busy ? <Loader2 size={16} className="cx-spin" /> : <Trash2 size={16} aria-hidden="true" />}
+            {busy ? 'Deleting…' : label}
+          </button>
+        </footer>
+      </div>
+    </DialogContent>
+  </Dialog>;
+}
+
 
 function FeedbackSettingsDialog({ open, configuration, onClose, onSaved }: { open: boolean; configuration: FeedbackConfiguration; onClose: () => void; onSaved: () => Promise<void> }) {
   const [settings, setSettings] = useState(configuration.settings), [busy, setBusy] = useState(false), [error, setError] = useState('');

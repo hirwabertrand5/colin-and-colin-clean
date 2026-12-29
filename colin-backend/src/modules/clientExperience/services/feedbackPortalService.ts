@@ -8,6 +8,7 @@ import RequestModel from '../../../models/clientExperience/feedbackRequestModel'
 import ResponseModel from '../../../models/clientExperience/feedbackResponseModel';
 import Settings from '../../../models/clientExperience/feedbackPortalSettingsModel';
 import Complaint from '../../../models/clientExperience/complaintModel';
+import RedFlag from '../../../models/clientExperience/redFlagModel';
 import User from '../../../models/userModel';
 import Case from '../../../models/caseModel';
 import Prospect from '../../../models/prospectModel';
@@ -38,7 +39,7 @@ const text = (value: unknown, max = 5000) => {
 const id = (value: unknown) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value) ? value : fail(400, 'Invalid record identifier.');
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const event = (action: string, actor: string, detail = '') => ({ action, actor, detail, at: new Date() });
-const native = { nativeVersion: { $exists: true } };
+const native = { deletedAt: null, nativeVersion: { $exists: true } };
 const asObject = (doc: any): any => typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
 export const feedbackLinkStatus = (link: any) => link.completedAt ? 'Submitted' : link.revokedAt ? 'Revoked' : +new Date(link.expiresAt) <= Date.now() ? 'Expired' : link.draftSavedAt ? 'In progress' : link.openedAt ? 'Opened' : 'Created';
 const safeLink = (doc: any) => {
@@ -58,7 +59,7 @@ const matterRows = async (req: AuthRequest) => {
 const scope = async (req: AuthRequest): Promise<any> => canConfigureFeedback(req) ? {} : { $or: [
   { prospectId: { $in: await Prospect.find({ $or: [{ responsiblePartner: req.user!.id }, { responsibleAssociate: req.user!.id }] }).distinct('_id') } },
   { createdBy: req.user!.id }, { reviewerId: req.user!.id }, { matterId: { $in: (await matterRows(req)).map(row => row._id) } },
-  { _id: { $in: await ResponseModel.find({ 'followUp.assignedTo': req.user!.id }).distinct('feedbackRequestId') } },
+  { _id: { $in: await ResponseModel.find({ deletedAt: null, 'followUp.assignedTo': req.user!.id }).distinct('feedbackRequestId') } },
 ] };
 export const authorizedFeedback = async (recordId: unknown, req: AuthRequest, session: mongoose.ClientSession | null = null): Promise<any> => {
   const link = await RequestModel.findOne({ _id: id(recordId), ...native, ...await scope(req) }).session(session);
@@ -105,13 +106,73 @@ export const feedbackOptions = async (req: AuthRequest) => {
   ]);
   return { matters, staff, prospects };
 };
-const audit = async (req: AuthRequest | null, link: any, action: string, session: mongoose.ClientSession | null = null) => {
+const audit = async (req: AuthRequest | null, link: any, action: string, session: mongoose.ClientSession | null = null,
+  auditAction: 'CLIENT_EXPERIENCE_REQUEST_CREATED' | 'CLIENT_EXPERIENCE_LINK_DELETED' | 'CLIENT_EXPERIENCE_RESPONSE_DELETED' = 'CLIENT_EXPERIENCE_REQUEST_CREATED') => {
   await AuditLog.create([{
     caseId: link.matterId || new mongoose.Types.ObjectId('000000000000000000000000'),
     actorName: req?.user?.name || 'Client feedback portal', ...(req?.user?.id ? { actorUserId: req.user.id } : {}),
-    action: 'CLIENT_EXPERIENCE_REQUEST_CREATED', message: action, detail: link.requestNumber,
+    action: auditAction, message: action, detail: link.requestNumber,
   }], { session });
 };
+
+const canRemoveInvitation = (link: any, req: AuthRequest) =>
+  canConfigureFeedback(req) || String(link.createdBy) === req.user!.id;
+const needsClosureInvitation = (link: any, matter: any) =>
+  link.feedbackType === 'MATTER_COMPLETION_FEEDBACK' && !!matter?.feedbackClosurePending;
+const hasOutstandingReview = (response: any) =>
+  ((response.followUp?.required || response.severity || response.taskId) && response.followUp?.status !== 'Resolved') ||
+  (response.complaintId && response.reviewStatus !== 'Resolved');
+
+// A submitted invitation and its response are one record for deletion. Only the
+// response endpoint can retire the pair, so a stale link action cannot erase a new submission.
+export const deleteFeedback = async (kind: 'link' | 'response', recordId: unknown, version: unknown, req: AuthRequest) => {
+  if (kind === 'response' && !canConfigureFeedback(req)) fail(403, 'Only coordinators can delete feedback responses.');
+  const targetId = id(recordId);
+  await mongoose.connection.transaction(async session => {
+    const response = kind === 'response'
+      ? await ResponseModel.findOne({ _id: targetId, ...native }).session(session)
+      : null;
+    if (kind === 'response' && !response) fail(404, 'Feedback response not found.');
+    const link = await authorizedFeedback(response ? String(response.feedbackRequestId) : targetId, req, session);
+    if (!canRemoveInvitation(link, req)) fail(403, 'Only the creator or a coordinator can delete this invitation.');
+    if (!response && link.completedAt) fail(409, 'This invitation has a response. Review the response before deleting it.');
+    if (!Number.isInteger(version) || version !== (response ? response.revision : link.tokenVersion)) {
+      fail(409, 'This record changed. Refresh and check it before deleting.');
+    }
+    if (response && hasOutstandingReview(response)) fail(409, 'Resolve the follow-up or complaint before deleting this response.');
+    if (link.feedbackType === 'MATTER_COMPLETION_FEEDBACK' && link.matterId &&
+        await Case.exists({ _id: link.matterId, feedbackClosurePending: true }).session(session)) {
+      fail(409, 'This matter is awaiting closure. Keep its completion invitation until the matter closes.');
+    }
+    const now = new Date();
+    if (link.emailStatus === 'Sending' && (!link.emailLeaseUntil || link.emailLeaseUntil > now)) fail(409, 'An invitation is being sent. Try again shortly.');
+    const deleted = { deletedAt: now, deletedBy: req.user!.id };
+    const message = response ? 'Feedback response and link deleted' : 'Feedback link deleted';
+    const deliveryFilter = { feedbackRequestId: link._id, category: 'clientExperience' };
+    if (response) {
+      if (await EmailDelivery.exists({ ...deliveryFilter, status: 'processing', leaseUntil: { $gt: now } }).session(session)) {
+        fail(409, 'A feedback email is being sent. Try again shortly.');
+      }
+      await EmailDelivery.updateMany({ ...deliveryFilter, status: { $in: ['pending', 'processing', 'failed'] } }, {
+        $set: { status: 'suppressed', lastCode: 'FEEDBACK_DELETED', lastError: '' }, $unset: { claimId: 1, leaseUntil: 1 },
+      }, { session });
+      await ResponseModel.updateOne({ _id: response._id }, { $set: deleted, $inc: { revision: 1 } }, { session });
+      if (response.severity) await RedFlag.updateMany({ feedbackRequestId: link._id }, { $set: deleted }, { session });
+    }
+    await RequestModel.updateOne({ _id: link._id }, {
+      $set: { ...deleted, revokedAt: now, ...(!response ? { status: 'Cancelled' } : {}) },
+      $unset: { tokenHash: 1, draft: 1, draftSavedAt: 1, emailClaim: 1, emailLeaseUntil: 1 },
+      $inc: { tokenVersion: 1 }, $push: { activity: event(message, req.user!.name) },
+    }, { session });
+    const notices = response
+      ? { $regex: `^feedback:(unsent:${link._id}$|received:${link._id}$|flag:${response._id}$|followup:${response._id}:|due:${response._id}:)` }
+      : `feedback:unsent:${link._id}`;
+    await Notification.updateMany({ dedupeKey: notices, resolvedAt: null }, { $set: { resolvedAt: now } }, { session });
+    await audit(req, link, message, session, response ? 'CLIENT_EXPERIENCE_RESPONSE_DELETED' : 'CLIENT_EXPERIENCE_LINK_DELETED');
+  });
+  return { deleted: true };
+};
+
 export const generateFeedbackLink = async (body: any, req: AuthRequest, automation?: { automationKey: string; triggerReason: string }) => {
   const settings = await feedbackSettings();
   const clientName = text(body.clientName, 300), clientEmail = text(body.clientEmail, 254).toLowerCase();
@@ -291,7 +352,7 @@ export const submitFeedback = async (token: string, body: any) => {
 };
 export const dashboardAlerts = async (req: AuthRequest) => {
   if (!canConfigureFeedback(req)) fail(403, 'Access denied.');
-  const active = { severity: { $in: ['High', 'Critical'] }, 'followUp.status': { $ne: 'Resolved' } };
+  const active = { deletedAt: null, severity: { $in: ['High', 'Critical'] }, 'followUp.status': { $ne: 'Resolved' } };
   const [flags, overdue, approvals, closures] = await Promise.all([
     ResponseModel.countDocuments(active),
     ResponseModel.countDocuments({ ...active, 'followUp.dueDate': { $lte: new Date() } }),
@@ -303,7 +364,7 @@ export const dashboardAlerts = async (req: AuthRequest) => {
 export const feedbackWorkspace = async (req: AuthRequest) => {
   const links = await listFeedbackLinks(req);
   const [matters, prospects, users] = await Promise.all([
-    Case.find({ _id: { $in: links.map(l => l.matterId).filter(Boolean) } }).select('caseAssignments reporting.reportTemplate.partnerInCharge caseType matterType').lean(),
+    Case.find({ _id: { $in: links.map(l => l.matterId).filter(Boolean) } }).select('caseAssignments reporting.reportTemplate.partnerInCharge feedbackClosurePending caseType matterType').lean(),
     Prospect.find({ _id: { $in: links.map(l => l.prospectId).filter(Boolean) } }).select('responsiblePartner responsibleAssociate').lean(),
     User.find({ role: { $in: FEEDBACK_STAFF } }).select('name email role').lean(),
   ]);
@@ -311,17 +372,24 @@ export const feedbackWorkspace = async (req: AuthRequest) => {
   const byProspect = new Map(prospects.map(p => [String(p._id), p]));
   const names = new Map(users.flatMap(u => [[String(u._id), u.name], [u.email, u.name]] as const));
   const eligible = users.filter(u => partners.includes(u.role));
+  const deletableSubmissions = new Set<string>();
   for (const link of links) {
     const matter = byMatter.get(String(link.matterId)), prospect = byProspect.get(String(link.prospectId));
     link.partner = partnerFor(matter, prospect, eligible)?.name;
     const associate = matter?.caseAssignments?.initiator || String(prospect?.responsibleAssociate || '');
     link.associate = names.get(associate) || (matter ? associate : '');
     link.matterType = matter?.matterType || matter?.caseType;
+    const available = !needsClosureInvitation(link, matter) && link.emailStatus !== 'Sending';
+    link.canDelete = available && !link.completedAt && canRemoveInvitation(link, req);
+    if (available && link.completedAt && canConfigureFeedback(req)) deletableSubmissions.add(String(link._id));
   }
   const ids = links.map(link => link._id);
-  const responses: any[] = await ResponseModel.find({ feedbackRequestId: { $in: ids } }).sort({ submittedAt: -1 }).lean();
+  const responses: any[] = await ResponseModel.find({ deletedAt: null, feedbackRequestId: { $in: ids } }).sort({ submittedAt: -1 }).lean();
   const deliveries = await EmailDelivery.find({ feedbackRequestId: { $in: ids }, category: 'clientExperience' }).select('feedbackRequestId to status attempts lastError createdAt').sort({ createdAt: -1 }).lean();
-  for (const response of responses) response.ownerName = names.get(String(response.followUp?.assignedTo));
+  for (const response of responses) {
+    response.ownerName = names.get(String(response.followUp?.assignedTo));
+    response.canDelete = deletableSubmissions.has(String(response.feedbackRequestId)) && !hasOutstandingReview(response);
+  }
   const ratings = responses.filter(response => typeof response.overallRating === 'number');
   const recommendations = responses.filter(response => response.wouldRecommend != null);
   return { links, responses, deliveries, metrics: {
@@ -339,7 +407,7 @@ export const reviewFeedback = async (responseId: unknown, body: any, req: AuthRe
   let result: any;
   try {
     await session.withTransaction(async () => {
-      const response: any = await ResponseModel.findById(id(responseId)).session(session);
+      const response: any = await ResponseModel.findOne({ _id: id(responseId), deletedAt: null }).session(session);
       if (!response) fail(404, 'Feedback response not found.');
       const link = await authorizedFeedback(String(response.feedbackRequestId), req, session);
       if (!Number.isInteger(body.revision) || body.revision !== response.revision) fail(409, 'This response was updated by another reviewer. Refresh before saving.');

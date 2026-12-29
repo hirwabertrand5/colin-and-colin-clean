@@ -14,6 +14,8 @@ export interface IFeedbackRequest extends Document {
   tokenHash?: string;
   tokenVersion?: number;
   revokedAt?: Date;
+  deletedAt?: Date;
+  deletedBy?: mongoose.Types.ObjectId;
   introduction?: string;
   draft?: unknown;
   draftRevision?: number;
@@ -59,6 +61,8 @@ const FeedbackRequestSchema = new Schema<IFeedbackRequest>(
     tokenHash: { type: String, select: false },
     tokenVersion: { type: Number, default: 1 },
     revokedAt: Date,
+    deletedAt: Date,
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     introduction: { type: String, default: '' },
     draft: { type: Schema.Types.Mixed, select: false },
     draftRevision: { type: Number, default: 0 },
